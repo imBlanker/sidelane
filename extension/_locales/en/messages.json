@@ -1,0 +1,116 @@
+{
+  "extName": {
+    "message": "Sidelane — agent lane for your browser"
+  },
+  "extDescription": {
+    "message": "Lets an AI agent work in your own logged-in browser, in a separate window, without stealing your focus."
+  },
+  "groupTitle": {
+    "message": "Sidelane"
+  },
+  "confirmTitle": {
+    "message": "Sidelane: the agent needs your approval"
+  },
+  "allow": {
+    "message": "Allow"
+  },
+  "deny": {
+    "message": "Deny"
+  },
+  "reasonLabel": {
+    "message": "Reason"
+  },
+  "action_click": {
+    "message": "Click"
+  },
+  "action_type": {
+    "message": "Type into"
+  },
+  "action_key": {
+    "message": "Press"
+  },
+  "action_select": {
+    "message": "Select in"
+  },
+  "statusConnected": {
+    "message": "Connected to the Sidelane server"
+  },
+  "statusDisconnected": {
+    "message": "Not connected (is the agent with the Sidelane MCP server running?)"
+  },
+  "statusUnpaired": {
+    "message": "Not paired yet: enter port and token below"
+  },
+  "statusUnauthorized": {
+    "message": "Pairing rejected: the token is wrong"
+  },
+  "statusPaused": {
+    "message": "Paused: the agent cannot control the browser"
+  },
+  "pendingHeading": {
+    "message": "Waiting for your approval"
+  },
+  "controlHeading": {
+    "message": "Control"
+  },
+  "pause": {
+    "message": "Pause agent"
+  },
+  "resume": {
+    "message": "Resume agent"
+  },
+  "showAgentWindow": {
+    "message": "Show agent window"
+  },
+  "pairingHeading": {
+    "message": "Pairing"
+  },
+  "portLabel": {
+    "message": "Port"
+  },
+  "tokenLabel": {
+    "message": "Token"
+  },
+  "save": {
+    "message": "Save"
+  },
+  "reconnect": {
+    "message": "Reconnect"
+  },
+  "pairingHint": {
+    "message": "Run `sidelane token` in a terminal to see the port and token."
+  },
+  "groupTitleHuman": {
+    "message": "Sidelane · you"
+  },
+  "controlHeading2": {
+    "message": "Who is in control"
+  },
+  "controlAgent": {
+    "message": "The agent is in control"
+  },
+  "controlHuman": {
+    "message": "You are in control (the agent waits)"
+  },
+  "takeOver": {
+    "message": "Take over"
+  },
+  "handBack": {
+    "message": "Hand back to agent"
+  },
+  "notePlaceholder": {
+    "message": "Optional note for the agent, e.g. \"logged in, continue\""
+  },
+  "handoffTitle": {
+    "message": "Sidelane: the agent asks you to take over"
+  },
+  "later": {
+    "message": "Later"
+  },
+  "cmdToggle": {
+    "message": "Take over / hand back the agent window"
+  },
+  "handoffHeading": {
+    "message": "The agent asks you to take over"
+  }
+}

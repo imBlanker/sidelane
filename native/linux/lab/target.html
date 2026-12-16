@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>LAB init</title>
+<style>
+  body { margin: 0; font: 18px sans-serif }
+  #d { width: 260px; height: 60px; background: #6d28d9; color: #fff; margin: 10px }
+  #t { width: 260px; height: 60px; background: #0a7; color: #fff; margin: 10px }
+  #n { width: 300px; height: 34px; margin: 10px }
+</style>
+<div id="d">div with onclick</div>
+<button id="b">real button</button>
+<input id="n" aria-label="Name">
+<div id="t">tap target</div>
+<script>
+  // Page state is mirrored into the title (read through AT-SPI by the lab).
+  var c = { d: 0, b: 0, t: 0, fe: 0, iv: 0, ev: '' };
+  d.addEventListener('click', function () { c.d++ });
+  b.addEventListener('click', function () { c.b++ });
+  t.addEventListener('touchend', function () { c.t++ });
+  t.addEventListener('click', function () { c.t++ });
+  n.addEventListener('input', function () { c.iv++ });
+  ['mousedown', 'pointerdown', 'touchstart', 'click'].forEach(function (e) {
+    document.addEventListener(e, function () { c.ev += e[0] }, true);
+  });
+  addEventListener('focus', function () { c.fe++ });
+  setInterval(function () {
+    document.title = 'LAB d=' + c.d + ' b=' + c.b + ' t=' + c.t + ' v=' + n.value + ' iv=' + c.iv +
+      ' hf=' + (document.hasFocus() ? 1 : 0) + ' fe=' + c.fe + ' ev=' + c.ev.slice(-10);
+  }, 100);
+</script>

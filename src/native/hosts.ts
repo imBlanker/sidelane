@@ -1,0 +1,51 @@
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
+import { LinuxHost } from './linux.js';
+import type { NativeHost, NativeHostModule } from './protocol.js';
+
+/**
+ * Pick the desktop host for this OS.
+ * - linux: built in (AT-SPI)
+ * - win32: the separate `sidelane-windows` package (MSAA), or the module named by config
+ *   `nativeHost` / env SIDELANE_NATIVE_HOST (a package name or a path to its entry file)
+ */
+export async function createNativeHost(opts: { binDir: string; module?: string }): Promise<NativeHost> {
+  const custom = process.env.SIDELANE_NATIVE_HOST || opts.module;
+  if (!custom && process.platform === 'linux') return LinuxHost.start();
+  const name = custom || (process.platform === 'win32' ? 'sidelane-windows' : '');
+  if (!name) throw new Error(`desktop_* tools are not supported on ${process.platform} yet.`);
+  const mod = await loadModule(name);
+  if (typeof mod.createHost !== 'function') throw new Error(`${name} does not export createHost()`);
+  return mod.createHost({ binDir: opts.binDir });
+}
+
+/** Global node_modules of the running node (npm -g installs there). */
+function globalNodeModules(): string {
+  if (process.env.npm_config_prefix) return `${process.env.npm_config_prefix}/node_modules`;
+  const binDir = process.execPath.replace(/[\\/][^\\/]+$/, '');
+  if (process.platform === 'win32') return `${binDir}/node_modules`;
+  return `${binDir}/../lib/node_modules`;
+}
+
+async function loadModule(name: string): Promise<NativeHostModule> {
+  const isPath = /^([a-zA-Z]:)?[\\/.]/.test(name);
+  try {
+    if (isPath) return (await import(pathToFileURL(name).href)) as NativeHostModule;
+    // Resolve like `require` from here, then from the global node_modules next to the running node.
+    const req = createRequire(import.meta.url);
+    let resolved: string;
+    try {
+      resolved = req.resolve(name);
+    } catch {
+      resolved = createRequire(`${globalNodeModules()}/`).resolve(name);
+    }
+    return (await import(pathToFileURL(resolved).href)) as NativeHostModule;
+  } catch (e) {
+    throw new Error(
+      `Desktop host ${JSON.stringify(name)} is not installed (${(e as Error).message.split('\n')[0]}). ` +
+        (process.platform === 'win32'
+          ? 'Install the Windows desktop host: npm i -g sidelane-windows (or set "nativeHost" in ~/.sidelane/config.json to its path).'
+          : ''),
+    );
+  }
+}

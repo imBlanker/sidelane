@@ -1,0 +1,238 @@
+# Sidelane
+
+**Let an AI agent use your real, logged-in browser — in its own window, without stealing your mouse or keyboard.**
+
+[中文说明](README.zh-CN.md) · [Design notes (中文)](docs/design.zh-CN.md)
+
+Computer-use agents usually pick one of two bad options:
+
+| Approach | Your focus | Your logins |
+|---|---|---|
+| Drive the real desktop (`SendInput`, `xdotool`, ...) | ❌ stolen: the cursor jumps, keystrokes land in the wrong window | ✅ |
+| Run in a separate VM / cloud browser | ✅ | ❌ a new device: log in again, 2FA, risk checks, sessions kicked out |
+
+Sidelane splits the problem at the right layer. **It isolates the view and the input, and shares the client and its credentials.**
+
+- The agent gets its **own unfocused browser window** (tab group "Sidelane"), inside **your own browser profile**, so the same cookies and the same sessions apply. The site sees no new device.
+- Clicks and typing are injected through the DevTools protocol straight into the page renderer. **The OS cursor never moves and keyboard focus never changes**, so you keep working in other apps, or in other tabs.
+- Credentials are never copied anywhere. Copied sessions break anyway (app-bound cookie encryption, device-bound sessions, refresh-token rotation, single-session sites), and they are a security liability.
+
+```
+ Agent (Claude Code, Codex, pi, ...)
+        │ MCP (stdio)
+ ┌──────▼───────────┐   ws://127.0.0.1:47821  (Origin = extension + pairing token)
+ │  sidelane server  │◄──────────────────────────────────┐
+ └──────────────────┘                                     │
+                                         ┌────────────────┴───────────────┐
+                                         │ Sidelane extension (your browser)│
+                                         │  • agent window only            │
+                                         │  • allowlisted CDP via          │
+                                         │    chrome.debugger              │
+                                         │  • confirmations, pause switch  │
+                                         └────────────────────────────────┘
+```
+
+## Control domain and one-click takeover
+
+Everything the agent's pages spawn is automatically put under agent control. The **control domain** is:
+
+- the agent window;
+- every tab or popup window opened from it: `target=_blank` links and `window.open` popups such as OAuth or payment windows. Attribution uses the opener tab plus timing; `noopener` popups are attributed by timing.
+
+Three rules keep the domain clean:
+
+- If the browser puts a spawned tab into one of *your* windows, Sidelane pulls it into the agent window and switches your window back to the tab you were on.
+- If a tab that the domain did **not** spawn lands in the agent window (for example, a link clicked in another app is routed to the "last active" window), it is evicted back to your window. The same happens to a tab you drag into the agent window.
+- Native file pickers opened by agent pages are intercepted, so no OS dialog pops up over your work. The agent is told, and it can ask you to take over.
+
+The **whole domain** switches between two states:
+
+| | Agent in control | You in control |
+|---|---|---|
+| Agent actions | allowed | blocked; the agent waits (`browser_wait_for_control`) |
+| Domain windows | stay in the background | brought to the front |
+| File pickers | intercepted | work normally |
+| Tab group / badge | purple "Sidelane" / ON | orange "Sidelane · you" / YOU |
+
+There are three ways to switch:
+
+- the toolbar popup (**Take over** / **Hand back to agent**, with an optional note for the agent);
+- the keyboard shortcut **Alt+Shift+S** (can be made global in `chrome://extensions/shortcuts`);
+- the *Take over* button on a notification raised by `browser_request_handoff`, which the agent uses for captchas, uploads and the like.
+
+When you hand back, the agent receives your note and a list of what changed: tabs opened or closed, URL changes.
+
+**What is *not* in the domain.** These cross the browser's process boundary:
+
+- native apps launched from a page (`weixin://`, `alipays://`, `mailto:` ...);
+- downloads opened with the OS;
+- services activated through OS brokers.
+
+No OS lets a browser extension follow such launches: the new process is started by a broker (explorer, dbus-daemon, the Android system server), not by the page. Chrome shows its own "Open app?" prompt, which the agent cannot click, so these launches always go through you. Do not tick "always allow" for sites the agent uses. Same-origin pages also talk to each other across tabs (BroadcastChannel, storage events), because you share one session. That is the reason for the conflict pause, not for adopting your tabs.
+
+## Desktop apps (experimental)
+
+The `desktop_*` tools drive one bound native window in the background: they read it, tap elements and set text through **accessibility actions**. They never take focus and never move the mouse. The core is platform-neutral (`src/native/protocol.ts`); a *host* talks to the OS:
+
+| OS | Host | Status |
+|---|---|---|
+| Linux | AT-SPI 2, built in (`native/linux/sidelane_atspi.py`, needs python-gobject + at-spi2-core) | GTK and Qt apps: read, type, press. Chromium/Electron apps: read and tap; **typing is not possible** (they expose no EditableText on Linux), so use `browser_*` for web pages. Tested on KDE Plasma (Wayland). |
+| Windows | MSAA, in the separate [`sidelane-windows`](https://github.com/) package (`npm i -g sidelane-windows`) | WeChat mini-programs (WeChatAppEx), Electron, Win32: read, type, tap, screenshot. Verified on a real WeChat mini-program. |
+
+The channels are chosen by experiment, not by documentation. Each OS has a focus **lab** that runs the target apps in isolation (Windows: an invisible desktop; Linux: a private D-Bus session with a nested `kwin_wayland --virtual`) and measures whether each method activates the window:
+
+| Method | Activates the window? |
+|---|---|
+| Windows: MSAA `accDoDefaultAction`, `put_accValue` | no (used) |
+| Windows: UIA Invoke / SetValue / Scroll / SetFocus, posted mouse messages | **yes**: Chromium calls `SetForegroundWindow` on every mouse press |
+| Linux: AT-SPI `Action.do_action` (press, click, clickAncestor), `EditableText.set_text_contents` | no (used) |
+| Linux: AT-SPI `Component.grab_focus`, toolkit "SetFocus" actions | **yes** (GTK): never used |
+
+Run the Linux lab: `native/linux/lab/focus_lab.sh` (probes) and `native/linux/lab/lab_env.sh npx vitest run --config vitest.e2e.config.ts test/e2e/linux-desktop.test.ts` (end to end). It needs KDE's `kwin_wayland` and Chromium.
+
+Linux notes:
+
+- **Accessibility must be on.** Qt/KDE and Chromium/Electron apps only publish their UI when desktop accessibility is enabled (`org.a11y.Status.IsEnabled`). `desktop_windows` tells the agent when it is off. Enable it in KDE System Settings > Accessibility, or with `busctl --user set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true`. Then restart the app.
+- **Wayland limits.** Clients cannot see other windows' geometry or capture them. Overlap therefore cannot be measured, so the window must be kept visible by convention, and `desktop_screenshot` is unavailable.
+
+Workflow: `desktop_windows` → `desktop_bind` (exactly one window) → `desktop_snapshot` → `desktop_click` / `desktop_type` → `desktop_snapshot`.
+
+Rules:
+
+- **Window identity.** Only the bound window is touched. It is identified by an id that is never reused while the window lives (HWND / AT-SPI object path) plus the process. Window chrome (close/minimize) is never exposed.
+- **Visibility.** The window must be visible but needs no focus. Covered or minimized Chromium apps are throttled, so where overlap can be measured (Windows), actions are refused while the window is more than 5% covered.
+- **Conflict pause.** Actions wait while you are using that window.
+- **Focus check.** Every action reports a verified focus check. If focus were ever taken, it is restored and the binding stops.
+- **Final submission is yours.** Filling fields and per-section save/confirm buttons need no confirmation. The **final submission of a whole form** (投递简历 / 提交申请 / Apply now ...) is refused outright, reserved for the user (`policy.reserved`).
+
+On Windows the core loads `sidelane-windows` automatically when it is installed globally. Alternatively, point `"nativeHost"` in `~/.sidelane/config.json` (or `SIDELANE_NATIVE_HOST`) to its `dist/index.js`. A host for another platform is any module exporting `createHost()` (see `NativeHostModule`).
+
+## Safety model
+
+- **Only the agent window.** The extension refuses DevTools commands for any tab outside the agent window. The agent cannot see or touch your other tabs. For conflict detection it learns only the *hostname* of the tab you are looking at.
+- **No credential export.** DevTools methods are allowlisted. Cookie and storage export (`Network.getAllCookies`, `Storage.*`), `Target.*`, `Browser.*` and file upload are blocked, and only `http(s)` URLs can be opened.
+- **Confirmation for commit actions.** Some actions pop up a notification (and show a red badge on the extension icon) that **you** must approve. The tool call blocks until you answer, and declining or timing out means nothing happens. Actions that need approval:
+  - Clicking "Pay", "Place order", "提交订单", "立即支付", transfers, and similar.
+  - Typing into password fields.
+  - Any action on payment/cashier pages.
+
+  This is a heuristic (see [`policy.ts`](src/policy/policy.ts)), not a hard boundary. The hard boundary is the payment platform's own authentication, which the agent never performs.
+- **Conflict pause.** The agent pauses (up to 15 s, then fails with "Paused") in two cases:
+  - You are active on the **same site** in another window, because you share one session (cart, CSRF tokens, ...).
+  - You click **into the agent window**. That is how you take over: click in, act, click out.
+- **Kill switch.** "Pause agent" in the popup, or clicking *Cancel* on the browser's "started debugging this browser" bar, immediately detaches the debugger and blocks all control.
+
+## Install (from source)
+
+Requires Node ≥ 20 and Chrome or Edge ≥ 116 (Windows, Linux or macOS).
+
+```bash
+git clone <this repo> sidelane && cd sidelane
+npm install
+npm run build
+node dist/cli.js token      # prints port + pairing token (creates ~/.sidelane/config.json)
+```
+
+1. **Load the extension:** open `chrome://extensions` (or `edge://extensions`), enable *Developer mode*, then *Load unpacked* and pick the `extension/` folder.
+2. **Pair:** click the Sidelane icon, paste the port and token, then *Save*.
+3. **Add the MCP server to your agent**, for example:
+
+```jsonc
+// Claude Code: .mcp.json / Claude Desktop: claude_desktop_config.json / most MCP clients
+{
+  "mcpServers": {
+    "sidelane": { "command": "node", "args": ["/absolute/path/to/sidelane/dist/cli.js"] }
+  }
+}
+```
+
+The badge shows **ON** when the agent's server is running and connected.
+
+## Tools
+
+| Tool | What it does |
+|---|---|
+| `browser_status` | Connection state, agent window tabs |
+| `browser_navigate` | Open a URL in the agent window (created on first use, unfocused) |
+| `browser_snapshot` | Accessibility-tree text with refs (`e123`); `query` / `offset` for long pages |
+| `browser_click` | Click by ref (refuses when covered by an overlay unless `force`) |
+| `browser_type` | Type text by ref (any language, no IME); `submit` presses Enter |
+| `browser_select_option` | Choose in a native `<select>` |
+| `browser_press_key` | Enter, Tab, Escape, arrows, ... |
+| `browser_scroll` | Wheel scroll, or scroll a ref into view |
+| `browser_wait_for` | Wait for text to appear or disappear |
+| `browser_screenshot` | JPEG of the agent tab |
+| `browser_handle_dialog` | Accept or dismiss `alert` / `confirm` / `prompt` |
+| `browser_tabs` | List / new / select / close agent tabs |
+| `browser_back`, `browser_close` | Navigate back, close the agent window (and its popups) |
+| `browser_request_handoff` | Ask the user to take over (notification with a *Take over* button) |
+| `desktop_windows`, `desktop_bind`, `desktop_unbind` | Find and bind exactly one native window (Linux, Windows) |
+| `desktop_snapshot`, `desktop_screenshot` | Read / capture the bound window in the background |
+| `desktop_click`, `desktop_type` | Tap / set text in the background (no focus, no mouse) |
+| `browser_wait_for_control` | Wait until the user hands back; returns their note + what changed |
+
+## Configuration
+
+`~/.sidelane/config.json` (directory overridable with `SIDELANE_HOME`; `SIDELANE_PORT` and `SIDELANE_TOKEN` also work):
+
+```jsonc
+{
+  "port": 47821,
+  "token": "…generated…",
+  "extensionIds": [],               // optional: pin the allowed extension ID(s)
+  "policy": {
+    "conflict": { "mode": "pause", "waitMs": 15000, "siteGroups": [["taobao.com", "tmall.com"]] },
+    "reserved": { "enabled": true, "patterns": ["投递", "(提交|确认)(简历|申请|报名)"] },  // final submissions: never done by the agent
+    "confirm": {
+      "enabled": true,
+      "timeoutMs": 120000,
+      "actionPatterns": ["提交订单", "\\bplace (your )?order\\b"],   // replaces the defaults
+      "urlPatterns": ["^https?://([^/]*\\.)?(cashier|pay|payment)\\."],
+      "confirmPasswordInput": true
+    }
+  }
+}
+```
+
+## Platform notes
+
+The browser layer is the same on Windows, Linux (X11 and Wayland) and macOS.
+
+- **Keep the agent window visible.** It can be in the background or partly covered, but not minimized, on another workspace, or fully covered. Browsers stop painting hidden windows, which breaks `browser_screenshot` (snapshots and actions still work). If you want to bury it completely, start the browser with `--disable-backgrounding-occluded-windows`.
+- **Linux/Wayland:** a fully covered window may stop receiving frame callbacks from the compositor. A second monitor or a screen corner is the robust choice. (Behaviour on Linux has not been verified on real hardware yet. CI runs the end-to-end tests on Ubuntu headless.)
+- **Popup windows** opened by sites via `window.open` are normal browser windows and may take focus. Links with `target=_blank` open as tabs in the agent window.
+- **Cross-origin iframes** (embedded payment widgets, some logins) are not in the snapshot. In practice those are hand-over points to the user.
+
+## Development
+
+```bash
+npm test            # unit tests (policy, snapshot renderer, bridge auth, session logic with a fake bridge)
+npm run test:e2e    # real Chromium + real extension (downloads Playwright Chromium on first use:
+                    #   npx playwright install chromium)
+npm run typecheck
+npm run icons       # regenerate extension icons
+```
+
+The E2E suite checks these things:
+- Session sharing with an HttpOnly cookie.
+- Typing CJK text, selecting and clicking via refs.
+- Approve and deny confirmations, and the password-field gate.
+- Overlay detection and JS dialogs.
+- Screenshots.
+- The extension boundary: the CDP allowlist, agent-window-only control and the pause switch.
+
+It runs headless, so it **cannot** verify OS focus behaviour. Check that by hand: start a long agent task, type in another app, and confirm that nothing jumps.
+
+## Roadmap
+
+See the [design notes](docs/design.zh-CN.md) for the overall design.
+
+1. Browser: done (Chromium browsers).
+2. Desktop apps in place: done for Linux (AT-SPI) and Windows (MSAA, `sidelane-windows`).
+3. Next: one-click takeover for desktop windows; screenshots on Wayland through the KWin/portal screenshot APIs with the user's consent; X11 overlap measurement.
+4. Android via ADB: virtual displays (`scrcpy --new-display`). Same user and same app data, so logins are shared and the main screen is untouched.
+5. Same-user virtual displays on Linux (headless Wayland compositors) for apps that must run off-screen; a "foreground lease" as the last resort.
+
+## License
+
+MIT

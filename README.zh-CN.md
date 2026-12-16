@@ -1,0 +1,193 @@
+# Sidelane
+
+**让 AI Agent 使用你真实的、已登录的浏览器：在它自己的窗口里操作，不抢你的鼠标和键盘。**
+
+[English](README.md) · [设计说明](docs/design.zh-CN.md)
+
+Computer-use 类 Agent 通常只能在两种不理想的方案里选一种：
+
+| 方案 | 你的焦点 | 你的登录态 |
+|---|---|---|
+| 直接操作真实桌面（`SendInput`、`xdotool` …） | ❌ 被抢：光标乱跳，按键打进错误的窗口 | ✅ |
+| 在独立虚拟机或云浏览器里跑 | ✅ | ❌ 等于新设备：要重新登录、过二次验证、触发风控、互相踢下线 |
+
+Sidelane 在合适的那一层把问题拆开：**隔离"视图和输入"，共享"客户端和凭据"。**
+
+- Agent 有一个**属于自己、不抢焦点的浏览器窗口**（标签组 "Sidelane"）。这个窗口就在**你自己的浏览器配置**里，所以 Cookie 和会话都是同一份，网站也不会看到新设备。
+- 点击和输入通过 DevTools 协议直接注入页面渲染进程，**系统光标不动，键盘焦点不变**。你可以继续用别的应用，或者在别的标签页里干活。
+- 凭据不会被复制到任何地方。复制出来的会话本来就会失效，原因包括应用绑定加密、设备绑定会话、Refresh Token 轮换、单会话互踢；复制本身也是安全隐患。
+
+## 控制域与一键接管
+
+**控制域**由两部分组成：
+
+- Agent 窗口本身；
+- 从 Agent 窗口里打开的所有标签页和弹窗，比如 `target=_blank` 链接、`window.open` 打开的 OAuth 授权或支付弹窗。判断依据是来源标签页加时间窗口；`noopener` 类型的弹窗没有来源标签页，只按时间判断。
+
+这些都会**自动纳入 Agent 管控**。此外还有三条规则：
+
+- 如果浏览器把 Agent 打开的标签页放进了**你的**窗口，Sidelane 会把它挪回 Agent 窗口，并把你那个窗口切回你原来所在的标签页。
+- 不是 Agent 打开、却出现在 Agent 窗口里的标签页，会被送回你的窗口。比如你在别的应用里点了个链接，浏览器把它塞进了「最近使用的窗口」，而那恰好是 Agent 窗口。你手动拖进 Agent 窗口的标签页也一样会被送回。
+- Agent 页面要打开系统的「选择文件」对话框时，会被拦截，不会在你面前弹出系统对话框。Agent 会收到通知，可以请你来接管。
+
+**整个控制域**在两种状态之间切换：
+
+| | Agent 控制 | 你控制 |
+|---|---|---|
+| Agent 的操作 | 允许 | 全部阻止，Agent 等待（`browser_wait_for_control`） |
+| 控制域的窗口 | 留在后台 | 全部切到前台 |
+| 选择文件对话框 | 拦截 | 正常弹出 |
+| 标签组 / 扩展角标 | 紫色「Sidelane」/ ON | 橙色「Sidelane · 你在操作」/ YOU |
+
+切换方式有三种：
+
+- 点工具栏弹窗里的**接管 / 交还给 Agent**，交还时可以给 Agent 留言；
+- 按快捷键 **Alt+Shift+S**，可在 `chrome://extensions/shortcuts` 里设为全局快捷键；
+- Agent 调用 `browser_request_handoff` 时会弹出通知，点通知上的「接管」按钮。适用于验证码、上传文件这类情况。
+
+交还之后，Agent 会收到你的留言，以及这段时间里发生的变化：开了或关了哪些标签页、哪些网址变了。
+
+**不在控制域内的东西：**
+
+- 网页拉起的本地 App（`weixin://`、`alipays://`、`mailto:` 等）；
+- 用系统打开的下载文件；
+- 通过系统中间方激活的服务。
+
+这些都跨出了浏览器的进程边界。新进程是由中间方（explorer、dbus-daemon、Android 的 system_server）代为启动的，不是网页的子进程，任何操作系统都不允许浏览器扩展跟踪到它们。好在 Chrome 会先弹出自己的「打开应用？」提示，这个提示 Agent 点不了，所以这类启动一定要经过你。不要对 Agent 会使用的网站勾选「始终允许」。
+
+另外，同源网页会通过 BroadcastChannel、storage 事件等方式在标签页之间互相通信，这是共享同一个会话的必然结果。处理这一点靠的是「冲突时暂停」，而不是把你的标签页也纳入控制域。
+
+## 桌面应用（实验性）
+
+`desktop_*` 工具在后台操作**一个绑定的原生窗口**：读取界面、点击元素、填写文字。全部通过**辅助功能接口的动作**完成，**不抢焦点，也不动鼠标**。核心代码与平台无关（`src/native/protocol.ts`），各操作系统由各自的「宿主」负责：
+
+| 系统 | 宿主 | 现状 |
+|---|---|---|
+| Linux | AT-SPI 2，内置（`native/linux/sidelane_atspi.py`，需要 python-gobject 和 at-spi2-core） | GTK、Qt 应用：读取、输入、点击都可以。Chromium/Electron 应用：可以读取和点击，但**不能输入文字**（它们在 Linux 上不提供可写文本接口），网页请改用 `browser_*` 工具。已在 KDE Plasma（Wayland）上测试 |
+| Windows | MSAA，放在独立的 `sidelane-windows` 包里（`npm i -g sidelane-windows`） | 微信小程序（WeChatAppEx）、Electron、Win32 程序：读取、输入、点击、截图都可以。已在真实的「粤就业」小程序上验证 |
+
+**操作方式是实测出来的，不是照文档选的。** 每个系统都有一套「焦点实验」：把目标应用放在隔离环境里运行，逐个方法测试会不会激活窗口。Windows 的隔离环境是一个隐藏桌面；Linux 的隔离环境是一个私有 D-Bus 会话，里面跑着一个嵌套的 `kwin_wayland --virtual`。结果如下：
+
+| 方法 | 会不会激活窗口 |
+|---|---|
+| Windows：MSAA 默认动作、写值 | 不会（采用） |
+| Windows：UIA 的 Invoke、SetValue、滚动、SetFocus，以及发送鼠标消息 | **会**：Chromium 在每次鼠标按下时都会把窗口切到前台 |
+| Linux：AT-SPI 的 `Action.do_action`（press、click、clickAncestor）和 `EditableText.set_text_contents` | 不会（采用） |
+| Linux：AT-SPI 的 `Component.grab_focus`，以及各工具包的「SetFocus」类动作 | **会**（GTK 实测）：绝不使用 |
+
+Linux 上的实验命令：`native/linux/lab/focus_lab.sh` 逐项探测；`native/linux/lab/lab_env.sh npx vitest run --config vitest.e2e.config.ts test/e2e/linux-desktop.test.ts` 做端到端测试。需要 KDE 的 `kwin_wayland` 和 Chromium。
+
+**Linux 上的注意事项：**
+
+- **必须开启辅助功能。** Qt/KDE 和 Chromium/Electron 应用只有在桌面辅助功能开启（`org.a11y.Status.IsEnabled`）时才会公开界面；未开启时，`desktop_windows` 会提示 Agent。开启方法二选一，开启后要重启需要操作的应用：
+  - KDE「系统设置 → 无障碍」；
+  - 命令：`busctl --user set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true`。
+- **Wayland 的限制。** 应用看不到其他窗口的位置，也不能截取其他窗口，所以：
+  - 测不出窗口被遮挡了多少，只能约定保持窗口可见；
+  - `desktop_screenshot` 不可用。
+
+**使用流程：**
+
+```
+desktop_windows（列出窗口） → desktop_bind（只绑定一个窗口） → desktop_snapshot（读取界面）
+→ desktop_click / desktop_type（点击、输入） → desktop_snapshot（确认结果）
+```
+
+**规则：**
+
+- **只操作绑定的那一个窗口**：按一个在窗口存在期间不会被重用的标识（Windows 用窗口句柄，Linux 用 AT-SPI 对象路径）加上进程来识别；窗口关闭后必须重新绑定。窗口自带的关闭、最小化等按钮永远不对 Agent 开放。
+- **窗口要可见，但不需要焦点**：被遮挡或最小化的 Chromium 类应用会被降速，后台操作可能延迟甚至丢失。在能测出遮挡程度的平台（Windows）上，窗口被遮挡超过 5% 时工具会拒绝操作。
+- **冲突时暂停**：你正在使用这个窗口时，Agent 会等你离开再操作。
+- **每次操作都附带焦点检查结果**：一旦检测到焦点被抢，立即停止后续所有操作；能还原的平台会先把焦点还原。
+- **表单规则**：
+  - 填字段、点各部分的「保存」「确定」，不需要你确认；
+  - **整份表单的最终提交**（「投递简历」「提交申请」「确认报名」等）只留给你亲自操作，工具会直接拒绝（见 `policy.reserved`）；
+  - 选择类字段是只读的，要点旁边的「选择」打开选择器；
+  - 文本框只能用 `desktop_type` 输入，不能点。
+- **小程序的已知问题**：打开或关闭选择器会让页面重新渲染，可能清掉还没保存的输入。建议先保存一部分，再去开其他字段的选择器。
+
+**在 Windows 上加载宿主：** `sidelane-windows` 全局安装后，核心会自动加载它；也可以在 `~/.sidelane/config.json` 里把 `"nativeHost"` 设成它的 `dist/index.js` 路径（或者用环境变量 `SIDELANE_NATIVE_HOST`）。
+## 安全模型
+
+- **只能操作 Agent 窗口。**
+  - 扩展会拒绝对 Agent 窗口以外任何标签页的 DevTools 调用，Agent 看不到也碰不到你的其他标签页。
+  - 为了做冲突检测，它只能知道你当前标签页的**主机名**。
+- **不导出凭据。**
+  - DevTools 方法采用白名单。导出 Cookie 或存储的方法（`Network.getAllCookies`、`Storage.*`），以及 `Target.*`、`Browser.*`、文件上传，全部禁止。
+  - 只允许打开 `http(s)` 网址。
+- **"提交类"操作需要你确认。** 以下操作会弹出系统通知，扩展图标上同时显示红色角标，等**你**批准：
+  - 点击"提交订单""立即支付""Pay""Place order"、转账等按钮；
+  - 往密码框里输入；
+  - 在支付或收银台页面上做任何操作。
+
+  在你回应之前，工具调用一直阻塞；拒绝或超时，都不会执行任何操作。这只是启发式规则（见 [`policy.ts`](src/policy/policy.ts)），不是硬性边界。真正的硬边界是支付平台自身的认证（支付密码、生物识别），这一步 Agent 永远不会替你做。
+- **冲突时暂停。** 下面两种情况下，Agent 会暂停（最多等 15 秒，之后返回 "Paused" 失败）：
+  - 你在另一个窗口里正在使用**同一个站点**，因为你们共享同一个会话（购物车、CSRF token 等）；
+  - 你点进了 **Agent 窗口**。这也是接管的方式：点进去自己操作，点出来 Agent 继续。
+- **急停开关。** 点弹窗里的"暂停 Agent"，或点浏览器顶部"正在调试此浏览器"提示条上的*取消*，都会立即断开调试器，禁止一切控制。
+
+## 安装（从源码）
+
+需要 Node ≥ 20，以及 Chrome 或 Edge ≥ 116（Windows、Linux、macOS 均可）。
+
+```bash
+git clone <本仓库> sidelane && cd sidelane
+npm install
+npm run build
+node dist/cli.js token      # 打印端口和配对令牌（首次运行会创建 ~/.sidelane/config.json）
+```
+
+1. **加载扩展：** 打开 `chrome://extensions`（或 `edge://extensions`），开启*开发者模式*，点*加载已解压的扩展程序*，选择 `extension/` 目录。
+2. **配对：** 点击 Sidelane 图标，粘贴端口和令牌，点*保存*。
+3. **把 MCP 服务配置给你的 Agent：**
+
+```json
+{
+  "mcpServers": {
+    "sidelane": { "command": "node", "args": ["/绝对路径/sidelane/dist/cli.js"] }
+  }
+}
+```
+
+Agent 的服务启动并连上之后，扩展角标会显示 **ON**。
+
+## 工具
+
+工具列表见 [README.md](README.md#tools)。
+
+## 平台说明
+
+浏览器这一层在 Windows、Linux（X11 和 Wayland）和 macOS 上用的是同一份实现。
+
+- **保持 Agent 窗口可见。**
+  - 可以放在后台，也可以被部分遮挡；但不要最小化，不要放到别的工作区，也不要被完全挡住。浏览器会停止绘制不可见的窗口，`browser_screenshot` 就会失败（snapshot 和各种操作不受影响）。
+  - 如果确实想把它完全藏起来，可以用 `--disable-backgrounding-occluded-windows` 参数启动浏览器。
+- **Linux/Wayland：**
+  - 被完全遮挡的窗口可能收不到合成器的帧回调，放到副屏或屏幕角落最稳妥。
+  - Linux 上的行为还没有在真机上验证过。CI 会在 Ubuntu 上以 headless 方式跑端到端测试。
+- **弹出窗口：** 网站用 `window.open` 打开的弹窗是普通浏览器窗口，可能会抢焦点。`target=_blank` 链接则会作为标签页在 Agent 窗口里打开。
+- **跨域 iframe：** 嵌入式支付组件、部分登录框这类跨域 iframe 不会出现在 snapshot 里。实际使用中，它们正好就是交还给用户处理的节点。
+
+## 开发
+
+```bash
+npm test            # 单元测试
+npm run test:e2e    # 真实 Chromium + 真实扩展（首次需要运行 npx playwright install chromium）
+npm run typecheck
+```
+
+E2E 测试以 headless 方式运行，**无法**验证系统焦点相关的行为。需要手动检查：让 Agent 执行一个较长的任务，同时你在别的应用里打字，确认焦点和光标都没有跳动。
+
+## 路线图
+
+1. 浏览器：已完成，支持 Chromium 系浏览器。
+2. 桌面应用原地操作：Linux（AT-SPI）和 Windows（MSAA，在 `sidelane-windows` 包里）都已完成。
+3. 下一步：
+   - 给桌面窗口加上一键接管；
+   - Wayland 上经用户同意后，通过 KWin 或门户截图；
+   - 在 X11 上测量窗口遮挡程度。
+4. Android（ADB）：使用虚拟显示屏（`scrcpy --new-display`），登录态共享，主屏不受影响。
+5. Linux 同用户虚拟显示（headless Wayland 合成器）；以上都不行时，最后的手段是临时接管前台。
+## 许可证
+
+MIT

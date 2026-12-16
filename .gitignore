@@ -1,0 +1,8 @@
+node_modules/
+dist/
+coverage/
+test-results/
+.tmp/
+*.log
+.DS_Store
+*.exe

@@ -1,0 +1,74 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Sidelane</title>
+    <style>
+      :root { color-scheme: light dark; --accent: #6d28d9; --muted: #6b7280; }
+      body { font: 13px/1.45 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; width: 340px; margin: 0; padding: 12px 14px; }
+      h1 { font-size: 15px; margin: 0 0 8px; display: flex; align-items: center; gap: 8px; }
+      h1 img { width: 20px; height: 20px; }
+      h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 14px 0 6px; }
+      .status { padding: 6px 8px; border-radius: 6px; background: rgba(127,127,127,.12); }
+      .status.ok { background: rgba(22,163,74,.14); }
+      .status.bad { background: rgba(220,38,38,.14); }
+      label { display: block; margin: 6px 0 2px; color: var(--muted); }
+      input { width: 100%; box-sizing: border-box; padding: 5px 7px; border: 1px solid rgba(127,127,127,.4); border-radius: 5px; font: inherit; background: transparent; }
+      button { font: inherit; padding: 5px 10px; border-radius: 5px; border: 1px solid rgba(127,127,127,.4); background: transparent; cursor: pointer; }
+      button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+      button.danger { background: #dc2626; color: #fff; border-color: #dc2626; }
+      button.big { width: 100%; padding: 8px; font-weight: 600; }
+      button.human { background: #ea580c; border-color: #ea580c; color: #fff; }
+      textarea { width: 100%; box-sizing: border-box; margin-top: 6px; padding: 5px 7px; border: 1px solid rgba(127,127,127,.4); border-radius: 5px; font: inherit; background: transparent; resize: vertical; }
+      .status.human { background: rgba(234,88,12,.16); }
+      .row { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+      .card { border: 1px solid rgba(220,38,38,.5); border-radius: 6px; padding: 8px; margin-bottom: 8px; }
+      .card .msg { white-space: pre-wrap; font-weight: 600; }
+      .card .ctx { color: var(--muted); font-size: 12px; margin-top: 2px; word-break: break-all; }
+      .hint { color: var(--muted); font-size: 12px; margin-top: 6px; }
+      code { font-size: 12px; }
+      [hidden] { display: none !important; }
+    </style>
+  </head>
+  <body>
+    <h1><img src="icons/icon32.png" alt="" /> Sidelane</h1>
+    <div id="status" class="status"></div>
+
+    <h2 data-i18n="controlHeading2"></h2>
+    <div id="controlState" class="status"></div>
+    <textarea id="note" rows="2" hidden></textarea>
+    <div class="row">
+      <button id="controlBtn" class="primary big"></button>
+    </div>
+    <div class="hint" id="shortcutHint"></div>
+
+    <section id="handoffSection" hidden>
+      <h2 data-i18n="handoffHeading"></h2>
+      <div id="handoffs"></div>
+    </section>
+
+    <section id="pendingSection" hidden>
+      <h2 data-i18n="pendingHeading"></h2>
+      <div id="pending"></div>
+    </section>
+
+    <h2 data-i18n="controlHeading"></h2>
+    <div class="row">
+      <button id="pauseBtn"></button>
+      <button id="showBtn" data-i18n="showAgentWindow"></button>
+    </div>
+
+    <h2 data-i18n="pairingHeading"></h2>
+    <label for="port" data-i18n="portLabel"></label>
+    <input id="port" type="number" min="1" max="65535" />
+    <label for="token" data-i18n="tokenLabel"></label>
+    <input id="token" type="password" autocomplete="off" spellcheck="false" />
+    <div class="row">
+      <button id="saveBtn" class="primary" data-i18n="save"></button>
+      <button id="reconnectBtn" data-i18n="reconnect"></button>
+    </div>
+    <div class="hint" data-i18n="pairingHint"></div>
+
+    <script src="popup.js" type="module"></script>
+  </body>
+</html>

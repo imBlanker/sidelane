@@ -1,0 +1,116 @@
+{
+  "extName": {
+    "message": "Sidelane — 浏览器里的 Agent 专用车道"
+  },
+  "extDescription": {
+    "message": "让 AI Agent 在你自己已登录的浏览器里、在独立窗口中操作，不抢你的焦点。"
+  },
+  "groupTitle": {
+    "message": "Sidelane"
+  },
+  "confirmTitle": {
+    "message": "Sidelane：Agent 请求你的确认"
+  },
+  "allow": {
+    "message": "允许"
+  },
+  "deny": {
+    "message": "拒绝"
+  },
+  "reasonLabel": {
+    "message": "理由"
+  },
+  "action_click": {
+    "message": "点击"
+  },
+  "action_type": {
+    "message": "输入到"
+  },
+  "action_key": {
+    "message": "按键"
+  },
+  "action_select": {
+    "message": "选择"
+  },
+  "statusConnected": {
+    "message": "已连接 Sidelane 服务"
+  },
+  "statusDisconnected": {
+    "message": "未连接（带 Sidelane MCP 服务的 Agent 是否在运行？）"
+  },
+  "statusUnpaired": {
+    "message": "尚未配对：请在下方填写端口和令牌"
+  },
+  "statusUnauthorized": {
+    "message": "配对被拒绝：令牌不正确"
+  },
+  "statusPaused": {
+    "message": "已暂停：Agent 无法控制浏览器"
+  },
+  "pendingHeading": {
+    "message": "等待你确认"
+  },
+  "controlHeading": {
+    "message": "控制"
+  },
+  "pause": {
+    "message": "暂停 Agent"
+  },
+  "resume": {
+    "message": "恢复 Agent"
+  },
+  "showAgentWindow": {
+    "message": "显示 Agent 窗口"
+  },
+  "pairingHeading": {
+    "message": "配对"
+  },
+  "portLabel": {
+    "message": "端口"
+  },
+  "tokenLabel": {
+    "message": "令牌"
+  },
+  "save": {
+    "message": "保存"
+  },
+  "reconnect": {
+    "message": "重新连接"
+  },
+  "pairingHint": {
+    "message": "在终端运行 `sidelane token` 查看端口和令牌。"
+  },
+  "groupTitleHuman": {
+    "message": "Sidelane · 你在操作"
+  },
+  "controlHeading2": {
+    "message": "当前控制方"
+  },
+  "controlAgent": {
+    "message": "Agent 正在操作"
+  },
+  "controlHuman": {
+    "message": "你在操作（Agent 等待中）"
+  },
+  "takeOver": {
+    "message": "接管"
+  },
+  "handBack": {
+    "message": "交还给 Agent"
+  },
+  "notePlaceholder": {
+    "message": "给 Agent 的留言（可选），例如“已登录，继续”"
+  },
+  "handoffTitle": {
+    "message": "Sidelane：Agent 请你接管"
+  },
+  "later": {
+    "message": "稍后"
+  },
+  "cmdToggle": {
+    "message": "接管 / 交还 Agent 窗口"
+  },
+  "handoffHeading": {
+    "message": "Agent 请你接管"
+  }
+}

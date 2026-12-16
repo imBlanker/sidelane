@@ -1,0 +1,62 @@
+{
+  "name": "sidelane",
+  "version": "0.2.0",
+  "description": "Let an AI agent operate your real browser session and desktop apps in the background — no stolen focus, no separate login.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "sidelane": "dist/cli.js"
+  },
+  "exports": {
+    "./native-protocol": {
+      "types": "./dist/native/protocol.d.ts",
+      "default": "./dist/native/protocol.js"
+    },
+    "./jsonl": {
+      "types": "./dist/native/jsonl.d.ts",
+      "default": "./dist/native/jsonl.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "extension",
+    "native/linux/sidelane_atspi.py",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:e2e": "vitest run --config vitest.e2e.config.ts",
+    "icons": "node scripts/gen-icons.mjs",
+    "start": "node dist/cli.js"
+  },
+  "keywords": [
+    "mcp",
+    "agent",
+    "browser-automation",
+    "chrome-extension",
+    "cdp",
+    "computer-use",
+    "accessibility",
+    "at-spi"
+  ],
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "ws": "^8.23.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/ws": "^8.18.2",
+    "playwright": "^1.66.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
