@@ -35,7 +35,8 @@
     "test": "vitest run",
     "test:e2e": "vitest run --config vitest.e2e.config.ts",
     "icons": "node scripts/gen-icons.mjs",
-    "start": "node dist/cli.js"
+    "start": "node dist/cli.js",
+    "prepare": "tsc -p tsconfig.json"
   },
   "keywords": [
     "mcp",
@@ -58,5 +59,13 @@
     "playwright": "^1.66.0",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/imBlanker/sidelane.git"
+  },
+  "homepage": "https://github.com/imBlanker/sidelane",
+  "bugs": {
+    "url": "https://github.com/imBlanker/sidelane/issues"
   }
 }

@@ -77,7 +77,7 @@ The `desktop_*` tools drive one bound native window in the background: they read
 | OS | Host | Status |
 |---|---|---|
 | Linux | AT-SPI 2, built in (`native/linux/sidelane_atspi.py`, needs python-gobject + at-spi2-core) | GTK and Qt apps: read, type, press. Chromium/Electron apps: read and tap; **typing is not possible** (they expose no EditableText on Linux), so use `browser_*` for web pages. Tested on KDE Plasma (Wayland). |
-| Windows | MSAA, in the separate [`sidelane-windows`](https://github.com/) package (`npm i -g sidelane-windows`) | WeChat mini-programs (WeChatAppEx), Electron, Win32: read, type, tap, screenshot. Verified on a real WeChat mini-program. |
+| Windows | MSAA, in the separate [`sidelane-windows`](https://github.com/imBlanker/sidelane-windows) package (`npm i -g sidelane-windows`) | WeChat mini-programs (WeChatAppEx), Electron, Win32: read, type, tap, screenshot. Verified on a real WeChat mini-program. |
 
 The channels are chosen by experiment, not by documentation. Each OS has a focus **lab** that runs the target apps in isolation (Windows: an invisible desktop; Linux: a private D-Bus session with a nested `kwin_wayland --virtual`) and measures whether each method activates the window:
 
@@ -127,7 +127,7 @@ On Windows the core loads `sidelane-windows` automatically when it is installed 
 Requires Node ≥ 20 and Chrome or Edge ≥ 116 (Windows, Linux or macOS).
 
 ```bash
-git clone <this repo> sidelane && cd sidelane
+git clone https://github.com/imBlanker/sidelane.git && cd sidelane
 npm install
 npm run build
 node dist/cli.js token      # prints port + pairing token (creates ~/.sidelane/config.json)

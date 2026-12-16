@@ -64,7 +64,7 @@ Sidelane 在合适的那一层把问题拆开：**隔离"视图和输入"，共�
 | 系统 | 宿主 | 现状 |
 |---|---|---|
 | Linux | AT-SPI 2，内置（`native/linux/sidelane_atspi.py`，需要 python-gobject 和 at-spi2-core） | GTK、Qt 应用：读取、输入、点击都可以。Chromium/Electron 应用：可以读取和点击，但**不能输入文字**（它们在 Linux 上不提供可写文本接口），网页请改用 `browser_*` 工具。已在 KDE Plasma（Wayland）上测试 |
-| Windows | MSAA，放在独立的 `sidelane-windows` 包里（`npm i -g sidelane-windows`） | 微信小程序（WeChatAppEx）、Electron、Win32 程序：读取、输入、点击、截图都可以。已在真实的「粤就业」小程序上验证 |
+| Windows | MSAA，放在独立的 [`sidelane-windows`](https://github.com/imBlanker/sidelane-windows) 包里（`npm i -g sidelane-windows`） | 微信小程序（WeChatAppEx）、Electron、Win32 程序：读取、输入、点击、截图都可以。已在真实的「粤就业」小程序上验证 |
 
 **操作方式是实测出来的，不是照文档选的。** 每个系统都有一套「焦点实验」：把目标应用放在隔离环境里运行，逐个方法测试会不会激活窗口。Windows 的隔离环境是一个隐藏桌面；Linux 的隔离环境是一个私有 D-Bus 会话，里面跑着一个嵌套的 `kwin_wayland --virtual`。结果如下：
 
@@ -131,7 +131,7 @@ desktop_windows（列出窗口） → desktop_bind（只绑定一个窗口） �
 需要 Node ≥ 20，以及 Chrome 或 Edge ≥ 116（Windows、Linux、macOS 均可）。
 
 ```bash
-git clone <本仓库> sidelane && cd sidelane
+git clone https://github.com/imBlanker/sidelane.git && cd sidelane
 npm install
 npm run build
 node dist/cli.js token      # 打印端口和配对令牌（首次运行会创建 ~/.sidelane/config.json）
