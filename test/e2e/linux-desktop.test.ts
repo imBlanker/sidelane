@@ -98,6 +98,25 @@ describe.skipIf(!inLab)('Linux desktop layer in the lab (AT-SPI, KWin Wayland)',
     expect(await userActive()).toBe(true);
   });
 
+  it('Chromium: scrolls and turns a picker in the background (AT-SPI scroll_to / scroll_to_point), focus untouched', async () => {
+    const wins = await host.windows('LAB d=');
+    await desktop.bind(wins[0].title);
+    let snap = await desktop.snapshot();
+    expect(await desktop.pick(ref(snap, /text "2007" \[ref=(w\d+)\]/))).toMatch(/Focus untouched/);
+    await new Promise((r) => setTimeout(r, 400));
+    snap = await desktop.snapshot();
+    expect(snap).toMatch(/pv=2007/);
+    expect(await desktop.scroll({ ref: ref(snap, /text "deep marker" \[ref=(w\d+)\]/), align: 'top' })).toMatch(/Focus untouched/);
+    await new Promise((r) => setTimeout(r, 400));
+    snap = await desktop.snapshot();
+    const sy = Number(/sy=(\d+)/.exec(snap)![1]);
+    expect(sy).toBeGreaterThan(1500);
+    await desktop.scroll({ direction: 'up', pages: 1 });
+    await new Promise((r) => setTimeout(r, 400));
+    expect(Number(/sy=(\d+)/.exec(await desktop.snapshot())![1])).toBeLessThan(sy);
+    expect(await userActive()).toBe(true);
+  });
+
   it('works while the window is minimized (GTK + Chromium), focus untouched', async () => {
     const gtk = (await host.windows('GTKLAB'))[0];
     const chromium = (await host.windows('LAB d='))[0];

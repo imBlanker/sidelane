@@ -11,6 +11,8 @@ import type {
   Guard,
   NativeHost,
   NativeNodeWithStates,
+  ScrollDetail,
+  ScrollOp,
   WindowInfo,
 } from './protocol.js';
 
@@ -95,6 +97,10 @@ export class LinuxHost implements NativeHost {
   }
   readValue(windowId: string, ref: string): Promise<string> {
     return this.rpc.call('readValue', { windowId, ref });
+  }
+  /** AT-SPI Component.scroll_to / scroll_to_point (see sidelane_atspi.py): never the pointer. */
+  scroll(windowId: string, op: ScrollOp): Promise<{ guard: Guard; detail?: ScrollDetail }> {
+    return this.rpc.call('scroll', { windowId, ...op }, 30_000);
   }
   screenshot(windowId: string): Promise<{ png: string }> {
     return this.rpc.call('screenshot', { windowId });

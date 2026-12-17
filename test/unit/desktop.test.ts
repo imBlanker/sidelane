@@ -18,6 +18,8 @@ import type {
   NodeRole,
   NodeStates,
   Renderable,
+  ScrollDetail,
+  ScrollOp,
   WindowActivity,
   WindowInfo,
 } from '../../src/native/protocol.js';
@@ -167,6 +169,12 @@ class FakeHost implements NativeHost {
   async release(windowId: string): Promise<void> {
     this.log('release', windowId);
     this.ghosts.delete(windowId);
+  }
+  scrolls: ScrollOp[] = [];
+  async scroll(windowId: string, op: ScrollOp): Promise<{ guard: Guard; detail?: ScrollDetail }> {
+    this.log('scroll', windowId, op);
+    this.scrolls.push(op);
+    return { ...this.guard(), detail: op.kind === 'pick' ? { centered: this.scrolls.length > 1, offsetPx: this.scrolls.length > 1 ? 0 : 40 } : { moved: true, pixels: 500 } };
   }
   async askConsent(req: ConsentRequest): Promise<ConsentDecision> {
     this.prompts.push(req);
@@ -469,5 +477,42 @@ describe('ConsentStore', () => {
     const p = join(mkdtempSync(join(tmpdir(), 'sl-cs-')), 'consent.json');
     writeFileSync(p, '{ not json');
     expect(() => new ConsentStore(p).get('x')).toThrow(/Cannot read/);
+  });
+});
+
+describe('DesktopSession: background scrolling and pickers', () => {
+  it('scrolls an element into view, or the window by pages, through the host (never the mouse)', async () => {
+    const { host, d } = setup();
+    await d.bind('粤就业');
+    const snap = await d.snapshot();
+    const save = refOf(snap, /text "保存" \[ref=(w\d+)\]/);
+    expect(await d.scroll({ ref: save, align: 'top' })).toMatch(/Scrolled 保存 into view in A\. Focus untouched/);
+    expect(host.scrolls[0]).toMatchObject({ kind: 'intoView', ref: '1.3', align: 'top', expect: { role: 'text', name: '保存' } });
+    expect(await d.scroll({ direction: 'down', pages: 2 })).toMatch(/Scrolled A down by about 500 px/);
+    expect(host.scrolls[1]).toEqual({ kind: 'by', direction: 'down', pages: 2 });
+    await expect(d.scroll({})).rejects.toThrow(/Give a ref .* or a direction/);
+  });
+
+  it('picks in a picker in two passes (the second one corrects a stale first measurement)', async () => {
+    const { host, d } = setup();
+    await d.bind('粤就业');
+    const snap = await d.snapshot();
+    const r = await d.pick(refOf(snap, /text "选择" \[ref=(w\d+)\]/));
+    expect(host.scrolls.map((s) => s.kind)).toEqual(['pick', 'pick']);
+    expect(r).toMatch(/now sits on the selection row/);
+    expect(r).toMatch(/confirm button \(确定\)/);
+  });
+
+  it('scrolling follows the same rules as actions: pause for the user, outside input resets refs', async () => {
+    const { host, d, advance } = setup();
+    await d.bind('粤就业');
+    const snap = await d.snapshot();
+    host.active = '42';
+    await expect(d.scroll({ direction: 'down' })).rejects.toThrow(/Paused: the user is using/);
+    host.active = 'other';
+    await advance(2_000);
+    host.activityOf['42'] = { userMsAgo: 500, programMsAgo: null, program: null };
+    await expect(d.pick(refOf(snap, /text "选择" \[ref=(w\d+)\]/))).rejects.toThrow(/refs were reset/);
+    expect(host.scrolls).toHaveLength(0);
   });
 });

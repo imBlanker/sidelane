@@ -6,12 +6,19 @@
   #d { width: 260px; height: 60px; background: #6d28d9; color: #fff; margin: 10px }
   #t { width: 260px; height: 60px; background: #0a7; color: #fff; margin: 10px }
   #n { width: 300px; height: 34px; margin: 10px }
+  #p { width: 120px; height: 200px; overflow-y: scroll; scroll-snap-type: y mandatory; background: #efe; margin: 10px }
+  #p div { height: 40px; line-height: 40px; text-align: center; scroll-snap-align: center }
+  #p .pad { height: 80px; scroll-snap-align: none }
 </style>
 <div id="d">div with onclick</div>
 <button id="b">real button</button>
 <input id="n" aria-label="Name">
 <div id="t">tap target</div>
+<div id="p" aria-label="picker"><div class="pad"></div></div>
+<div style="height: 2400px"></div><p>deep marker</p><div style="height: 600px"></div>
 <script>
+  for (var y = 1990; y <= 2030; y++) { var o = document.createElement('div'); o.textContent = y; p.appendChild(o); }
+  var pe = document.createElement('div'); pe.className = 'pad'; p.appendChild(pe);
   // Page state is mirrored into the title (read through AT-SPI by the lab).
   var c = { d: 0, b: 0, t: 0, fe: 0, iv: 0, ev: '' };
   d.addEventListener('click', function () { c.d++ });
@@ -25,6 +32,6 @@
   addEventListener('focus', function () { c.fe++ });
   setInterval(function () {
     document.title = 'LAB d=' + c.d + ' b=' + c.b + ' t=' + c.t + ' v=' + n.value + ' iv=' + c.iv +
-      ' hf=' + (document.hasFocus() ? 1 : 0) + ' fe=' + c.fe + ' ev=' + c.ev.slice(-10);
+      ' hf=' + (document.hasFocus() ? 1 : 0) + ' fe=' + c.fe + ' sy=' + Math.round(scrollY) + ' pv=' + (1990 + Math.round(p.scrollTop / 40)) + ' ev=' + c.ev.slice(-10);
   }, 100);
 </script>

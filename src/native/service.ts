@@ -5,7 +5,7 @@ import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import type { BridgeLike } from '../bridge.js';
 import { scopeParams, eventFor } from '../browser/scoped.js';
-import type { ActivityReport, ConsentDecision, ConsentRequest, NativeHost, Renderable, WindowInfo } from './protocol.js';
+import type { ActivityReport, ConsentDecision, ConsentRequest, Guard, NativeHost, Renderable, ScrollDetail, ScrollOp, WindowInfo } from './protocol.js';
 
 /**
  * The shared Sidelane service: ONE process per user and desktop session, used by every agent session
@@ -21,9 +21,9 @@ import type { ActivityReport, ConsentDecision, ConsentRequest, NativeHost, Rende
  * The service exits by itself shortly after the last session left; the helper then restores everything.
  */
 
-const WINDOW_METHODS = new Set(['coverage', 'snapshot', 'click', 'setValue', 'readValue', 'screenshot', 'ensureRenderable', 'release']);
+const WINDOW_METHODS = new Set(['coverage', 'snapshot', 'click', 'setValue', 'readValue', 'screenshot', 'ensureRenderable', 'release', 'scroll']);
 const FREE_METHODS = new Set(['windows', 'focusState', 'diagnose', 'askConsent', 'activity']);
-const OPTIONAL_METHODS = ['diagnose', 'ensureRenderable', 'release', 'activity', 'askConsent'] as const;
+const OPTIONAL_METHODS = ['diagnose', 'ensureRenderable', 'release', 'activity', 'askConsent', 'scroll'] as const;
 /** Extension methods only the service itself may send. */
 const SERVICE_ONLY_EXT_METHODS = new Set(['domain.retain']);
 
@@ -579,6 +579,7 @@ export class RemoteHost implements NativeHost {
   release?: (windowId: string) => Promise<void>;
   activity?: (windowIds: string[]) => Promise<ActivityReport>;
   askConsent?: (req: ConsentRequest) => Promise<ConsentDecision>;
+  scroll?: (windowId: string, op: ScrollOp) => Promise<{ guard: Guard; detail?: ScrollDetail }>;
 
   private constructor(private readonly client: ServiceClient) {
     client.on('connected', () => void this.reLease());
@@ -613,6 +614,7 @@ export class RemoteHost implements NativeHost {
     this.release = m.has('release') ? (w) => this.call('release', [w]) : undefined;
     this.activity = m.has('activity') ? (ws) => this.call('activity', [ws]) : undefined;
     this.askConsent = m.has('askConsent') ? (req) => this.call('askConsent', [req], req.timeoutMs + 30_000) : undefined;
+    this.scroll = m.has('scroll') ? (w, op) => this.call('scroll', [w, op], 60_000) : undefined;
   }
 
   private async call<T>(method: string, args: unknown[], timeoutMs = 60_000): Promise<T> {

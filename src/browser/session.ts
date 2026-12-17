@@ -58,6 +58,9 @@ interface EvalResult<T> {
   exceptionDetails?: { text?: string };
 }
 
+/** Slider captchas and verification widgets: never solved by the agent. */
+const CAPTCHA_NAMES = /captcha|recaptcha|hcaptcha|geetest|滑块|拖动.{0,6}(验证|完成|拼图)|滑动.{0,6}(验证|解锁)|安全验证|人机验证|slide to (verify|unlock)|drag the slider/i;
+
 const INTERACTIVE_ANCESTOR_ROLES = new Set(['button', 'link', 'menuitem', 'tab', 'option', 'checkbox', 'radio', 'switch']);
 const OBJECT_GROUP = 'sidelane';
 
@@ -728,7 +731,18 @@ export class BrowserSession {
     return { text: `Pressed ${key}.\n${await this.settle(tab.tabId, before)}`, warnings };
   }
 
-  async scroll(direction: 'up' | 'down', amount = 600, ref?: string): Promise<ActionResult> {
+  /**
+   * Scroll like a mouse wheel, a touchpad or a finger. `ref`: bring that element into view instead.
+   * `within`: scroll at that element (inner lists, carousels, maps) instead of the viewport center.
+   * input: wheel (default; one notch), touchpad (many small wheel deltas, smooth), touch (finger swipe:
+   * touch events, for pages that only react to touch).
+   */
+  async scroll(
+    direction: 'up' | 'down' | 'left' | 'right',
+    amount = 600,
+    ref?: string,
+    opts: { within?: string; input?: 'wheel' | 'touchpad' | 'touch' } = {},
+  ): Promise<ActionResult> {
     const warnings: string[] = [];
     const tab = await this.actTab();
     this.assertNoDialog(tab.tabId);
@@ -737,19 +751,108 @@ export class BrowserSession {
       await this.cdp(tab.tabId, 'DOM.scrollIntoViewIfNeeded', { backendNodeId: id });
       return { text: `Scrolled ${ref} into view.`, warnings };
     }
-    const m = await this.cdp<{ cssLayoutViewport: { clientWidth: number; clientHeight: number } }>(tab.tabId, 'Page.getLayoutMetrics');
-    const x = m.cssLayoutViewport.clientWidth / 2;
-    const y = m.cssLayoutViewport.clientHeight / 2;
-    await this.cdp(tab.tabId, 'Input.dispatchMouseEvent', {
-      type: 'mouseWheel',
-      x,
-      y,
-      deltaX: 0,
-      deltaY: direction === 'down' ? amount : -amount,
-      pointerType: 'mouse',
-    });
+    const p = opts.within ? await this.centerOf(tab.tabId, await this.resolveNode(tab.tabId, opts.within)) : await this.viewportCenter(tab.tabId);
+    const dx = direction === 'right' ? amount : direction === 'left' ? -amount : 0;
+    const dy = direction === 'down' ? amount : direction === 'up' ? -amount : 0;
+    const input = opts.input ?? 'wheel';
+    if (input === 'touch') {
+      // A finger moves the content WITH it: to scroll down, the finger moves up. Real touch points
+      // (start / moves / end), so pages that only listen to touch events react too.
+      const steps = 10;
+      const point = (i: number) => [{ x: p.x - (dx * i) / steps, y: p.y - (dy * i) / steps, id: 1 }];
+      await this.input(tab.tabId, 'Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: point(0) });
+      for (let i = 1; i <= steps; i++) {
+        await this.input(tab.tabId, 'Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: point(i) });
+        await this.sleep(16);
+      }
+      await this.input(tab.tabId, 'Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    } else {
+      const steps = input === 'touchpad' ? 12 : 1;
+      for (let i = 0; i < steps; i++) {
+        await this.cdp(tab.tabId, 'Input.dispatchMouseEvent', {
+          type: 'mouseWheel',
+          x: p.x,
+          y: p.y,
+          deltaX: dx / steps,
+          deltaY: dy / steps,
+          pointerType: 'mouse',
+        });
+        if (steps > 1) await this.sleep(16);
+      }
+    }
     await this.sleep(300);
-    return { text: `Scrolled ${direction} ${amount}px.`, warnings };
+    const where = opts.within ? ` at ${opts.within}` : '';
+    return { text: `Scrolled ${direction} ${amount}px${where} (${input}).`, warnings };
+  }
+
+  private async viewportCenter(tabId: number): Promise<Point> {
+    const m = await this.cdp<{ cssLayoutViewport: { clientWidth: number; clientHeight: number } }>(tabId, 'Page.getLayoutMetrics');
+    return { x: m.cssLayoutViewport.clientWidth / 2, y: m.cssLayoutViewport.clientHeight / 2 };
+  }
+
+  /**
+   * Two-finger pinch at an element (or the viewport center). Zooms the page's visual viewport like a
+   * touchpad pinch - never the browser's per-site zoom setting, which would persist for the user.
+   */
+  async pinch(scale: number, ref?: string): Promise<ActionResult> {
+    const tab = await this.actTab();
+    this.assertNoDialog(tab.tabId);
+    if (!(scale > 0.1 && scale < 10)) throw new SidelaneError('scale must be between 0.1 and 10 (e.g. 2 = zoom in, 0.5 = zoom out).');
+    const p = ref ? await this.centerOf(tab.tabId, await this.resolveNode(tab.tabId, ref)) : await this.viewportCenter(tab.tabId);
+    await this.cdp(tab.tabId, 'Input.synthesizePinchGesture', { x: p.x, y: p.y, scaleFactor: scale, gestureSourceType: 'mouse' /* touchpad pinch: pages get ctrl+wheel */ }, 30_000);
+    await this.sleep(300);
+    return { text: `Pinched ${scale > 1 ? 'out (zoom in)' : 'in (zoom out)'} x${scale}${ref ? ` at ${ref}` : ''}.`, warnings: [] };
+  }
+
+  /** Move the pointer onto an element (menus that open on hover, tooltips). */
+  async hover(ref: string): Promise<ActionResult> {
+    const tab = await this.actTab();
+    this.assertNoDialog(tab.tabId);
+    const id = await this.resolveNode(tab.tabId, ref);
+    const p = await this.centerOf(tab.tabId, id);
+    await this.input(tab.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y, button: 'none', buttons: 0, pointerType: 'mouse' });
+    await this.sleep(300);
+    return { text: `Hovering over ${ref}.`, warnings: [] };
+  }
+
+  /**
+   * Drag with the mouse from an element to another element or by an offset (sliders, sortable lists,
+   * resizers). Captcha sliders are the user's: a drag on something that looks like one is refused.
+   */
+  async drag(
+    from: string,
+    to: { ref?: string; dx?: number; dy?: number },
+    opts: { reason?: string } = {},
+    signal?: AbortSignal,
+  ): Promise<ActionResult> {
+    const warnings: string[] = [];
+    const tab = await this.actTab();
+    this.assertNoDialog(tab.tabId);
+    const id = await this.resolveNode(tab.tabId, from);
+    await this.guardConflict(tab, warnings);
+    const target = await this.targetNames(tab.tabId, id);
+    if (target.names.some((n) => CAPTCHA_NAMES.test(n)) || CAPTCHA_NAMES.test(tab.title)) {
+      throw new SidelaneError('Refused: this looks like a captcha / verification slider. Those are for the user: call browser_request_handoff.');
+    }
+    const approval = await this.guardSensitive(tab, 'click', target, opts.reason, signal);
+    if (approval) warnings.push(approval);
+    const a = await this.centerOf(tab.tabId, id);
+    const b = to.ref ? await this.centerOf(tab.tabId, await this.resolveNode(tab.tabId, to.ref)) : { x: a.x + (to.dx ?? 0), y: a.y + (to.dy ?? 0) };
+    if (!to.ref && !to.dx && !to.dy) throw new SidelaneError('Give a target ref, or dx/dy in CSS pixels.');
+    const base = { pointerType: 'mouse' };
+    await this.input(tab.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: a.x, y: a.y, button: 'none', buttons: 0, ...base });
+    await this.input(tab.tabId, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: a.x, y: a.y, button: 'left', buttons: 1, clickCount: 1, ...base });
+    const steps = 12;
+    for (let i = 1; i <= steps; i++) {
+      const x = a.x + ((b.x - a.x) * i) / steps;
+      const y = a.y + ((b.y - a.y) * i) / steps;
+      await this.input(tab.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'left', buttons: 1, ...base });
+      await this.sleep(16);
+    }
+    await this.input(tab.tabId, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: b.x, y: b.y, button: 'left', buttons: 0, clickCount: 1, ...base });
+    const before = (await this.tabs()).length;
+    const outcome = await this.settle(tab.tabId, before);
+    return { text: `Dragged ${target.label || from} to ${to.ref ?? `${to.dx ?? 0},${to.dy ?? 0}`}.\n${outcome}`, warnings };
   }
 
   async waitFor(opts: { text?: string; textGone?: string; timeoutMs?: number; ms?: number }): Promise<string> {

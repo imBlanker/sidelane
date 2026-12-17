@@ -62,6 +62,11 @@ const CDP_ALLOWED = new Set([
   'Input.dispatchMouseEvent',
   'Input.dispatchKeyEvent',
   'Input.insertText',
+  // gestures rendered by the page itself (touchpad / finger scroll, pinch, touch): renderer-side only,
+  // they never change browser settings (unlike Ctrl+wheel, which would change the site's saved zoom)
+  'Input.synthesizeScrollGesture',
+  'Input.synthesizePinchGesture',
+  'Input.dispatchTouchEvent',
   'Runtime.evaluate',
   'Runtime.callFunctionOn',
   'Runtime.releaseObjectGroup',

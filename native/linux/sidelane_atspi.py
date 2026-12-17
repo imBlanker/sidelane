@@ -79,7 +79,7 @@ def top_windows():
             if win is None or safe(win.get_role) not in WINDOW_ROLES:
                 continue
             # The AT-SPI object path is unique per application connection and not reused while it lives.
-            yield f"{pid}:{safe(lambda: win.path, j)}", app_name, pid, win
+            yield f"{pid}:{safe(lambda: getattr(win, 'path'), j)}", app_name, pid, win
 
 
 def states_of(acc):
@@ -249,6 +249,148 @@ def do_set_value(acc, value):
         "EditableText). Web pages: use the browser_* tools. Otherwise ask the user to type it.")
 
 
+# ------------------------------------------------------------------------------------- scrolling
+# AT-SPI Component.scroll_to / scroll_to_point (same semantics as IAccessible2 on Windows): the app
+# scrolls its own containers; no pointer, no focus, works on minimized or covered windows.
+SCROLL_TYPE = {"top": 2, "bottom": 3, "left": 4, "right": 5, "nearest": 6}  # Atspi.ScrollType
+WINDOW_COORDS = 1  # Atspi.CoordType.WINDOW (Wayland gives no global coordinates)
+
+
+def extents(acc):
+    c = safe(acc.get_component_iface)
+    if c is None:
+        return None
+    e = safe(lambda: Atspi.Component.get_extents(c, WINDOW_COORDS))
+    return None if e is None else [e.x, e.y, e.width, e.height]
+
+
+def require_extents(acc):
+    e = extents(acc)
+    if e is None:
+        raise RuntimeError("UNSUPPORTED: this element reports no position (no Component interface)")
+    return e
+
+
+def settle(acc, before=None):
+    """Positions are refreshed asynchronously after a scroll: wait until they stop changing."""
+    time.sleep(0.35)
+    last, stable = require_extents(acc), 0
+    for _ in range(20):
+        if stable >= 3:
+            break
+        time.sleep(0.12)
+        now = require_extents(acc)
+        stable = stable + 1 if now == last else 0
+        last = now
+    return last
+
+def component(acc):
+    c = safe(acc.get_component_iface)
+    if c is None:
+        raise RuntimeError("UNSUPPORTED: this element cannot be scrolled to (no Component interface)")
+    return c
+
+
+def scroll_into_view(acc, align):
+    before = require_extents(acc)
+    if not Atspi.Component.scroll_to(component(acc), SCROLL_TYPE.get(align, 6)):
+        raise RuntimeError("UNSUPPORTED: the app refused to scroll this element into view")
+    return {"rect": settle(acc, before)}
+
+
+def scroll_to_point(acc, x, y):
+    if not Atspi.Component.scroll_to_point(component(acc), WINDOW_COORDS, int(x), int(y)):
+        raise RuntimeError("UNSUPPORTED: the app refused to scroll")
+
+
+def pick(win, path, item):
+    """Turn a picker column so the item sits on the selection row (middle of the column's viewport)."""
+    r = require_extents(item)
+    if r[3] <= 0:
+        raise RuntimeError("the item has no size")
+    parts = path.split(".") if path else []
+    vp_node = None
+    for i in range(len(parts) - 1, -1, -1):
+        anc = resolve(win, ".".join(parts[:i]), None)
+        a = extents(anc)
+        if a and r[3] * 2.5 <= a[3] <= r[3] * 15 and a[2] >= r[2] * 0.5:
+            vp_node = anc
+            break
+    if vp_node is None:
+        raise RuntimeError("no picker column found around this item (is it a scroll-wheel picker?)")
+    Atspi.Component.scroll_to(component(item), 6)
+    r, vp = settle(item), settle(vp_node)
+    off = 0
+    for _ in range(3):
+        off = (r[1] + r[3] // 2) - (vp[1] + vp[3] // 2)
+        if abs(off) <= max(2, r[3] // 2):
+            break
+        scroll_to_point(item, r[0], r[1] - off)
+        r, vp = settle(item), settle(vp_node)
+    off = (r[1] + r[3] // 2) - (vp[1] + vp[3] // 2)
+    return {"centered": abs(off) <= max(2, r[3] // 2), "offsetPx": off}
+
+
+def scroll_by(win, area_path, direction, pages):
+    """Move a visible element as shallow as possible under the scroll area by ~pages viewports."""
+    area = resolve(win, area_path, None) if area_path else page_area(win)[1]
+    base = area_path if area_path else page_area(win)[0]
+    vp = require_extents(area)
+    if vp[2] <= 0 or vp[3] <= 0:
+        raise RuntimeError("the scroll area has no size")
+    vertical = direction in ("up", "down")
+    forward = direction in ("down", "right")
+    size = vp[3] if vertical else vp[2]
+    delta = int(pages * size * 0.85)
+    nodes = []
+    walk(area, base, len(base.split(".")) if base else 0, nodes, 3000)
+    best, best_depth = None, 10 ** 9
+    for n in nodes:
+        if not n["ref"] or n["ref"] == base:
+            continue
+        acc = resolve(win, n["ref"], None)
+        e = extents(acc)
+        if not e or e[2] <= 0 or e[3] <= 0 or (e[3] if vertical else e[2]) >= size:
+            continue
+        if not (e[0] < vp[0] + vp[2] and e[0] + e[2] > vp[0] and e[1] < vp[1] + vp[3] and e[1] + e[3] > vp[1]):
+            continue
+        depth = n["depth"]
+        if depth < best_depth:
+            best, best_depth = (acc, e), depth
+    if best is None:
+        return {"moved": False, "reason": "nothing visible to scroll by"}
+    acc, e = best
+    nx = e[0] if vertical else e[0] + (-delta if forward else delta)
+    ny = e[1] + (-delta if forward else delta) if vertical else e[1]
+    scroll_to_point(acc, nx, ny)
+    after = settle(acc, e)
+    moved = (e[1] - after[1]) if vertical else (e[0] - after[0])
+    return {"moved": moved != 0, "pixels": moved}
+
+
+def page_area(win):
+    """(path, accessible) of the web document / main scroll area, else the window."""
+    nodes = []
+    walk(win, "", 0, nodes, 400)
+    for n in nodes:
+        if n["role"] == "document":
+            return n["ref"], resolve(win, n["ref"], None)
+    return "", win
+
+
+def do_scroll(win, req):
+    kind = req.get("kind", "intoView")
+    if kind == "intoView":
+        return scroll_into_view(resolve(win, req["ref"], req.get("expect")), req.get("align", "nearest"))
+    if kind == "pick":
+        return pick(win, req["ref"], resolve(win, req["ref"], req.get("expect")))
+    if kind == "by":
+        if req.get("ref"):
+            resolve(win, req["ref"], req.get("expect"))  # still the same scroll area?
+        return scroll_by(win, req.get("ref") or "", req["direction"], float(req.get("pages") or 1))
+    raise RuntimeError(f"unknown scroll kind {kind}")
+
+
 def diagnose():
     """Explain why applications may be invisible to AT-SPI."""
     try:
@@ -291,6 +433,16 @@ def handle(req):
         win = find_window(req["windowId"])
         acc = resolve(win, req["ref"], req.get("expect"))
         return guarded(req["windowId"], lambda: do_set_value(acc, req["value"]))
+    if cmd == "scroll":
+        win = find_window(req["windowId"])
+        detail = {}
+
+        def act():
+            detail.update(do_scroll(win, req))
+
+        result = guarded(req["windowId"], act)
+        result["detail"] = detail
+        return result
     if cmd == "readValue":
         acc = resolve(find_window(req["windowId"]), req["ref"], None)
         return value_of(acc, safe(acc.get_role, R.UNKNOWN))

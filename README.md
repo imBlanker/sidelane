@@ -125,6 +125,16 @@ Rules:
 - **Focus check.** Every action reports a verified focus check. If focus were ever taken, it is restored and the binding stops.
 - **Final submission is yours.** Filling fields and per-section save/confirm buttons need no confirmation. The **final submission of a whole form** (投递简历 / 提交申请 / Apply now ...) is refused outright, reserved for the user (`policy.reserved`).
 
+**Scrolling and pickers on desktop windows.** A real mouse wheel or touchpad cannot drive a background window: Chromium accepts a wheel message only if the window really is under the pointer (`RerouteMouseWheel`), which a covered, minimized or ghosted window never is. `desktop_scroll` and `desktop_pick` therefore scroll through accessibility: IAccessible2 `scrollTo` / `scrollToPoint` on Windows, AT-SPI `Component.scroll_to` / `scroll_to_point` on Linux. The app scrolls its own containers, so no pointer moves and no focus changes. Measured in `sidelane-windows/native/win/lab/WheelLab.cs`:
+
+| Method (Chromium window) | Scrolls | Activates the window |
+|---|---|---|
+| IAccessible2 `scrollTo` / `scrollToPoint`, UIA `ScrollItemPattern` | yes | no (used) |
+| UIA `ScrollPattern.Scroll` | yes | **yes** |
+| posted `WM_MOUSEWHEEL` / `WM_MOUSEHWHEEL` (also small touchpad deltas, Ctrl = pinch) | no: dropped | - |
+
+`desktop_pick` moves the item onto the middle (selection) row of its column. It runs a second pass, because Chromium refreshes the positions of outer containers lazily. Tapping a picker item instead only scrolls it to an edge. Pinch zoom has no accessibility equivalent, so there is none on desktop windows; in the browser, `browser_pinch` does it.
+
 On Windows, Smart App Control (if turned on) refuses to run the locally compiled helper; the desktop tools then say so.
 
 On Windows the core loads `sidelane-windows` automatically when it is installed globally. Alternatively, point `"nativeHost"` in `~/.sidelane/config.json` (or `SIDELANE_NATIVE_HOST`) to its `dist/index.js`. A host for another platform is any module exporting `createHost()` (see `NativeHostModule`).
@@ -197,7 +207,9 @@ The badge shows **ON** when the Sidelane service is running and connected, or **
 | `browser_type` | Type text by ref (any language, no IME); `submit` presses Enter |
 | `browser_select_option` | Choose in a native `<select>` |
 | `browser_press_key` | Enter, Tab, Escape, arrows, ... |
-| `browser_scroll` | Wheel scroll, or scroll a ref into view |
+| `browser_scroll` | Scroll like a mouse wheel, touchpad (smooth) or finger (touch events), vertical or horizontal, at the viewport or `within` an element (inner lists, carousels, maps); or bring a ref into view |
+| `browser_pinch` | Two-finger touchpad pinch (pages get ctrl+wheel and zoom their content); never changes the browser's saved zoom |
+| `browser_hover`, `browser_drag` | Hover menus and tooltips; drag sliders, sortable lists, resizers (captcha sliders are refused) |
 | `browser_wait_for` | Wait for text to appear or disappear |
 | `browser_screenshot` | JPEG of the agent tab |
 | `browser_handle_dialog` | Accept or dismiss `alert` / `confirm` / `prompt` |
@@ -207,6 +219,7 @@ The badge shows **ON** when the Sidelane service is running and connected, or **
 | `desktop_windows`, `desktop_bind`, `desktop_unbind` | Find and bind native windows, one or a group (Linux, Windows); the first bind of an app asks you |
 | `desktop_snapshot`, `desktop_screenshot` | Read / capture the bound window in the background |
 | `desktop_click`, `desktop_type` | Tap / set text in the background (no focus, no mouse) |
+| `desktop_scroll`, `desktop_pick` | Scroll an element into view or the window / a list by pages; turn a scroll-wheel picker (date pickers) to an item - in the background, through accessibility |
 | `browser_wait_for_control` | Wait until the user hands back; returns their note + what changed |
 
 ## Configuration

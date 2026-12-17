@@ -41,7 +41,8 @@ browser_snapshot -> act with refs (browser_click / browser_type / ...) -> browse
   clear reason, then browser_wait_for_control.
 
 Desktop apps (Windows, Linux; e.g. WeChat mini-programs such as 粤就业): desktop_windows -> desktop_bind
-(say why in reason) -> desktop_snapshot -> desktop_click / desktop_type with refs ("w12") -> snapshot again.
+(say why in reason) -> desktop_snapshot -> desktop_click / desktop_type / desktop_scroll / desktop_pick with refs
+("w12") -> snapshot again. Scroll-wheel pickers (dates): desktop_pick each column, then tap 确定.
 - The first bind of an app asks the USER on their screen whether you may operate it; the call waits for
   the answer. If they refuse, do not retry. Admin apps and windows another agent uses cannot be bound.
 - Covered, minimized or fullscreen-hidden windows keep working invisibly (the user sees a small live
@@ -173,14 +174,65 @@ export function createMcpServer(session: BrowserSession, version: string, deskto
     'browser_scroll',
     {
       title: 'Scroll',
-      description: 'Scroll the page (mouse wheel at the viewport center), or scroll an element into view by ref.',
+      description:
+        'Scroll like a mouse wheel, touchpad or finger: the page (viewport center), or at an element with within ' +
+        '(inner lists, carousels, maps). ref instead brings that element into view.',
       inputSchema: {
-        direction: z.enum(['up', 'down']).optional(),
-        amount: z.number().int().min(50).max(5000).optional().describe('Pixels (default 600).'),
+        direction: z.enum(['up', 'down', 'left', 'right']).optional(),
+        amount: z.number().int().min(20).max(5000).optional().describe('Pixels (default 600).'),
+        ref: REF.optional().describe('Bring this element into view (direction/amount ignored).'),
+        within: REF.optional().describe('Scroll at this element instead of the viewport center.'),
+        input: z
+          .enum(['wheel', 'touchpad', 'touch'])
+          .optional()
+          .describe('wheel (default); touchpad: smooth, many small steps; touch: finger swipe (touch events, for mobile-style pages).'),
+      },
+    },
+    ({ direction, amount, ref, within, input }) =>
+      guarded(async () => action(await session.scroll(direction ?? 'down', amount, ref, { within, input }))),
+  );
+
+  server.registerTool(
+    'browser_pinch',
+    {
+      title: 'Pinch zoom',
+      description:
+        'Two-finger pinch (touchpad / touchscreen) at an element or the viewport center: zooms maps, images and ' +
+        "pinch-aware pages. Never changes the browser's saved zoom for the site.",
+      inputSchema: {
+        scale: z.number().min(0.11).max(9.9).describe('2 = zoom in twice, 0.5 = zoom out.'),
         ref: REF.optional(),
       },
     },
-    ({ direction, amount, ref }) => guarded(async () => action(await session.scroll(direction ?? 'down', amount, ref))),
+    ({ scale, ref }) => guarded(async () => action(await session.pinch(scale, ref))),
+  );
+
+  server.registerTool(
+    'browser_hover',
+    {
+      title: 'Hover',
+      description: 'Move the (virtual) pointer onto an element: menus that open on hover, tooltips. The real mouse never moves.',
+      inputSchema: { ref: REF },
+    },
+    ({ ref }) => guarded(async () => action(await session.hover(ref))),
+  );
+
+  server.registerTool(
+    'browser_drag',
+    {
+      title: 'Drag',
+      description:
+        'Drag with the (virtual) mouse from an element to another element, or by dx/dy CSS pixels: sliders, sortable ' +
+        'lists, resizers. Captcha / verification sliders are refused: hand those to the user.',
+      inputSchema: {
+        from: REF,
+        to: REF.optional(),
+        dx: z.number().int().min(-5000).max(5000).optional(),
+        dy: z.number().int().min(-5000).max(5000).optional(),
+        reason: REASON,
+      },
+    },
+    ({ from, to, dx, dy, reason }, extra) => guarded(async () => action(await session.drag(from, { ref: to, dx, dy }, { reason }, extra.signal))),
   );
 
   server.registerTool(
@@ -343,6 +395,38 @@ function registerDesktopTools(server: McpServer, desktop: DesktopSession): void 
       inputSchema: { ref: WREF, text: z.string() },
     },
     ({ ref, text: t }) => guarded(async () => text(await desktop.type(ref, t))),
+  );
+
+  server.registerTool(
+    'desktop_scroll',
+    {
+      title: 'Scroll',
+      description:
+        'Scroll a bound window in the background (no mouse, no focus; also covered/minimized windows): give ref to bring ' +
+        'that element into view, or direction (+ pages) to scroll the page - or the scroll area ref (a list, a ' +
+        'horizontal strip) - by about that many screens. For scroll-wheel pickers use desktop_pick.',
+      inputSchema: {
+        ref: WREF.optional(),
+        direction: z.enum(['up', 'down', 'left', 'right']).optional(),
+        pages: z.number().min(0.1).max(10).optional().describe('How many screens (default 1).'),
+        align: z.enum(['top', 'bottom', 'left', 'right', 'nearest']).optional().describe('With ref only: where the element should end up.'),
+        window: z.string().optional().describe('Slot letter or title when scrolling by direction without ref.'),
+      },
+    },
+    (args) => guarded(async () => text(await desktop.scroll(args))),
+  );
+
+  server.registerTool(
+    'desktop_pick',
+    {
+      title: 'Pick in a picker',
+      description:
+        'Turn a scroll-wheel picker column (date/time/region picker, picker-view) so that the item ref sits on the ' +
+        'selection row, in the background. Pick each column (year, month, day), then tap the picker\'s confirm ' +
+        'button (确定) with desktop_click. Do not tap picker items: that scrolls them to an edge, not to the selection row.',
+      inputSchema: { ref: WREF },
+    },
+    ({ ref }) => guarded(async () => text(await desktop.pick(ref))),
   );
 
   server.registerTool(

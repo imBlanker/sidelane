@@ -1,7 +1,7 @@
 import type { Policy } from '../policy/policy.js';
 import { RESERVED_HINT, reservedReason, truncate } from '../policy/sensitive.js';
 import { ConsentStore } from './consent.js';
-import { WINDOW_CONTROL_NAMES, type Guard, type NativeHost, type Renderable, type WindowInfo } from './protocol.js';
+import { WINDOW_CONTROL_NAMES, type Guard, type NativeHost, type Renderable, type ScrollDetail, type ScrollOp, type WindowInfo } from './protocol.js';
 import { renderNative, type RefTarget } from './render.js';
 
 export interface DesktopOptions {
@@ -495,6 +495,86 @@ export class DesktopSession {
         ? 'The field now reads back the new value.'
         : 'The accessibility layer has not reported the new value yet; check with desktop_screenshot or a new snapshot before saving.';
     return [...wait, ...notes, `Typed into ${truncate(t.label || ref, 60)} in ${b.slot}. ${ok}`, verified].join('\n');
+  }
+
+  /**
+   * Scroll in the background (accessibility, never the mouse wheel): bring `ref` into view, or scroll the
+   * window (or the scroll area `ref`) by about `pages` viewports in `direction`.
+   */
+  async scroll(opts: {
+    ref?: string;
+    window?: string;
+    direction?: 'up' | 'down' | 'left' | 'right';
+    pages?: number;
+    align?: 'top' | 'bottom' | 'left' | 'right' | 'nearest';
+  }): Promise<string> {
+    const target = opts.ref ? this.target(opts.ref) : null;
+    let b: Bound;
+    let op: ScrollOp;
+    let what: (d: ScrollDetail) => string;
+    if (opts.direction) {
+      const direction = opts.direction;
+      b = target ? target.b : this.lookup(opts.window);
+      const pages = Math.min(Math.max(opts.pages ?? 1, 0.1), 10);
+      op = { kind: 'by', direction, pages };
+      if (target) {
+        op.ref = target.entry.path;
+        op.expect = { role: target.entry.role, name: target.entry.name };
+      }
+      what = (d) =>
+        d.moved === false
+          ? `Scrolled ${b.slot} ${direction}; it may already have been at the ${direction === 'up' || direction === 'left' ? 'start' : 'end'}.`
+          : `Scrolled ${b.slot} ${direction}${d.pixels ? ` by about ${Math.abs(d.pixels)} px` : ''}.`;
+    } else if (target) {
+      const t = target.entry;
+      b = target.b;
+      op = { kind: 'intoView', ref: t.path, align: opts.align ?? 'nearest', expect: { role: t.role, name: t.name } };
+      what = () => `Scrolled ${truncate(t.label || t.name || t.path, 60)} into view in ${b.slot}.`;
+    } else {
+      throw new DesktopError('Give a ref to bring into view, or a direction (up/down/left/right) to scroll by pages.');
+    }
+    const { r, notes, wait } = await this.scrollOp(b, op);
+    return [...wait, ...notes, `${what(r.detail ?? {})} ${await this.checkGuard(r.guard)}`, 'Take a new desktop_snapshot to see what is shown now.'].join('\n');
+  }
+
+  /**
+   * Turn a scroll-wheel picker column (date / time / region pickers, picker-view) so that the item `ref`
+   * sits on the selection row. The picker's own confirm button (确定) is pressed separately.
+   */
+  async pick(ref: string): Promise<string> {
+    const { entry: t, b } = this.target(ref);
+    const op: ScrollOp = { kind: 'pick', ref: t.path, expect: { role: t.role, name: t.name } };
+    const first = await this.scrollOp(b, op);
+    await this.checkGuard(first.r.guard);
+    // Chromium refreshes the positions of the column's outer containers lazily: when the first pass also
+    // moved the page, it measured against a stale column and can stop one row off. A second pass a moment
+    // later sees fresh positions and corrects it (it does nothing when the item already sits right).
+    await this.sleep(1500);
+    const { r } = await this.scrollOp(b, op);
+    const { notes, wait } = first;
+    const ok = await this.checkGuard(r.guard);
+    const d = r.detail ?? {};
+    const where = d.centered
+      ? 'It now sits on the selection row.'
+      : `It ended ${Math.abs(d.offsetPx ?? 0)} px off the selection row: check with desktop_screenshot, and pick again if needed.`;
+    return [...wait, ...notes, `Turned the picker in ${b.slot} to ${truncate(t.label || t.name || ref, 40)}. ${ok}`, where,
+      'Pickers usually apply only after their confirm button (确定): tap it, then check the field.'].join('\n');
+  }
+
+  private async scrollOp(b: Bound, op: ScrollOp) {
+    await this.checkStillAllowed(b);
+    await this.verifyIdentity(b);
+    const wait = await this.waitForUser(b);
+    await this.checkActivity(b, true);
+    const notes = await this.keepRendering(b);
+    const host = await this.host();
+    if (!host.scroll) throw new DesktopError(`Background scrolling is not available on ${host.platform}.`);
+    const r = await host.scroll(b.info.id, op).catch((e: Error) => {
+      if (/UNSUPPORTED/.test(e.message)) throw new DesktopError(e.message.replace(/^UNSUPPORTED: /, ''));
+      return stale(e);
+    });
+    await this.sleep(300);
+    return { r, notes, wait };
   }
 
   async screenshot(window?: string): Promise<{ png: string; mimeType: string; note: string | null }> {

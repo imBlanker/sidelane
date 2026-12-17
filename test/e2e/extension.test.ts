@@ -36,6 +36,30 @@ const FORM = `<!doctype html><meta charset="utf-8"><title>Form</title>
 <input type="file" aria-label="Upload file">
 <div id="overlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.3)"></div>`;
 
+const GESTURES = `<!doctype html><meta charset="utf-8"><title>Gestures</title>
+<style>body{margin:0;font:16px sans-serif} #h{width:300px;height:50px;overflow-x:scroll;white-space:nowrap}
+#l{width:200px;height:120px;overflow-y:scroll} #c{width:300px;height:80px;background:#eef;touch-action:none}
+#m{display:none;position:absolute;left:120px;background:#ffd} #hv:hover + #m{display:block} #k{width:300px;height:30px;background:#ddd;position:relative}
+#knob{position:absolute;left:0;top:0;width:30px;height:30px;background:#333}</style>
+<div id="h" aria-label="strip"><span style="display:inline-block;width:1500px">wide</span></div>
+<div id="l" aria-label="list">${Array.from({ length: 40 }, (_, i) => `<div>row ${i}</div>`).join('')}</div>
+<div id="c" aria-label="carousel">touch only</div>
+<button id="hv">hover me</button><div id="m">hover menu</div>
+<div id="k" aria-label="track"><div id="knob" role="slider" aria-label="volume" aria-valuenow="0"></div></div>
+<div aria-label="captcha"><div role="slider" aria-label="拖动滑块完成验证">slide</div></div>
+<p id="o"></p>
+<div style="height:2000px"></div>
+<script>
+var s={tm:0,pz:1,pw:0,md:0,mm:0,mu:0};
+addEventListener('mousedown',function(){s.md++},true);addEventListener('mousemove',function(e){if(e.buttons)s.mm++},true);addEventListener('mouseup',function(){s.mu++},true);
+addEventListener('wheel',function(e){if(e.ctrlKey){s.pw++;e.preventDefault();}},{passive:false});
+c.addEventListener('touchmove',function(){s.tm++},{passive:true});
+visualViewport.addEventListener('resize',function(){s.pz=visualViewport.scale});
+var drag=null;knob.addEventListener('mousedown',function(e){drag=e.clientX-knob.offsetLeft});
+addEventListener('mousemove',function(e){if(drag!==null){knob.style.left=Math.max(0,Math.min(270,e.clientX-drag))+'px'}});
+addEventListener('mouseup',function(){drag=null});
+setInterval(function(){o.textContent='hx='+Math.round(h.scrollLeft)+' ly='+Math.round(l.scrollTop)+' tm='+s.tm+' pz='+s.pz.toFixed(1)+' pw='+s.pw+' knob='+parseInt(knob.style.left||0)+' md='+s.md+' mm='+s.mm+' mu='+s.mu+' sy='+Math.round(scrollY)},100);
+</script>`;
 function startSite(): Promise<Server> {
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://x');
@@ -46,6 +70,8 @@ function startSite(): Promise<Server> {
       res.end('<title>Login</title><p>logged in</p>');
     } else if (url.pathname === '/whoami') {
       res.end(`<title>Who</title><p>Signed in as: ${cookie ?? 'nobody'}</p>`);
+    } else if (url.pathname === '/gestures') {
+      res.end(GESTURES);
     } else if (url.pathname === '/form') {
       res.end(FORM);
     } else if (url.pathname === '/popup') {
@@ -116,6 +142,34 @@ describe('Sidelane end-to-end (real Chromium + extension)', () => {
     if (profile) rmSync(profile, { recursive: true, force: true });
   });
 
+  it('gestures: wheel/touchpad/finger scrolling, inner and horizontal scrollers, pinch, hover, drag; captcha sliders refused', async () => {
+    await session.navigate(`${base}/gestures`);
+    let snap = await session.snapshot();
+    const state = async () => {
+      await new Promise((r) => setTimeout(r, 400));
+      const s = await session.snapshot({ query: 'hx=' });
+      return Object.fromEntries([...s.matchAll(/(\w+)=([\d.]+)/g)].map((m) => [m[1], Number(m[2])]));
+    };
+    await session.scroll('right', 400, undefined, { within: refFor(snap, /text "wide"/) });
+    expect((await state()).hx).toBeGreaterThan(0);
+    await session.scroll('down', 300, undefined, { within: refFor(snap, /text "row 0"/), input: 'touchpad' });
+    let s = await state();
+    expect(s.ly).toBeGreaterThan(0);
+    expect(s.sy).toBe(0); // only the inner list moved
+    await session.scroll('down', 200, undefined, { within: refFor(snap, /text "touch only"/), input: 'touch' });
+    expect((await state()).tm).toBeGreaterThan(0);
+    await session.pinch(2);
+    expect((await state()).pw).toBeGreaterThan(0); // pinch-aware pages (maps) get ctrl+wheel, like a real touchpad pinch
+    await session.pinch(0.5);
+    snap = await session.snapshot();
+    await session.hover(refFor(snap, /button "hover me"/));
+    expect(await session.snapshot()).toContain('hover menu');
+    snap = await session.snapshot();
+    const dr = await session.drag(refFor(snap, /slider "volume"/), { dx: 120 });
+    const ds = await state();
+    expect(ds.knob, JSON.stringify({ ds, dr, snap: snap.split('\n').filter((l) => /slider|track/.test(l)) })).toBeGreaterThan(80);
+    await expect(session.drag(refFor(snap, /slider "拖动滑块完成验证"/), { dx: 200 })).rejects.toThrow(/captcha/);
+  });
   it('shares the user login session (HttpOnly cookie) with the agent window', async () => {
     const user = await context.newPage();
     await user.goto(`${base}/login?u=alice`);

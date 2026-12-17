@@ -70,6 +70,21 @@ export interface WindowInfo {
   heldBy?: string;
 }
 
+export type ScrollOp =
+  | { kind: 'intoView'; ref: string; align?: 'top' | 'bottom' | 'left' | 'right' | 'nearest'; expect?: Expect }
+  | { kind: 'pick'; ref: string; expect?: Expect }
+  | { kind: 'by'; direction: 'up' | 'down' | 'left' | 'right'; pages?: number; ref?: string; expect?: Expect };
+
+export interface ScrollDetail {
+  /** pick: the item ended on the selection row. */
+  centered?: boolean;
+  offsetPx?: number;
+  /** by: whether anything moved, how far, and why not. */
+  moved?: boolean;
+  pixels?: number;
+  reason?: string;
+}
+
 /** The user's answer to "may the agent operate this app?". */
 export type ConsentDecision = 'allow-once' | 'allow-always' | 'deny-once' | 'deny-always' | 'timeout';
 
@@ -138,6 +153,12 @@ export interface NativeHost {
   /** Replace the text of a field without activating its window. */
   setValue(windowId: string, ref: string, value: string, expect: Expect): Promise<{ guard: Guard }>;
   readValue(windowId: string, ref: string): Promise<string>;
+  /**
+   * Scroll in the background through accessibility (never a real wheel: a wheel needs the window under the
+   * pointer). intoView: bring an element into view; pick: turn a picker column so the item is on its
+   * selection row; by: scroll a page (or the scroll area `ref`) by about `pages` viewports.
+   */
+  scroll?(windowId: string, op: ScrollOp): Promise<{ guard: Guard; detail?: ScrollDetail }>;
   /** Image (base64; PNG unless mimeType says otherwise) of the window, captured without activating it. May reject as unsupported. */
   screenshot(windowId: string): Promise<{ png: string; mimeType?: string }>;
   /** Who (the user / another program) pressed keys or buttons in these windows, and when. */

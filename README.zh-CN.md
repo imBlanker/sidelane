@@ -146,6 +146,17 @@ desktop_windows（列出窗口） → desktop_bind（绑定一个或一组窗口
   - 文本框只能用 `desktop_type` 输入，不能点。
 - **小程序的已知问题**：打开或关闭选择器会让页面重新渲染，可能清掉还没保存的输入。建议先保存一部分，再去开其他字段的选择器。
 
+**桌面窗口的滚动和滚轮选择器。** 后台窗口无法用真实的鼠标滚轮或触控板来操作：只有窗口确实位于指针下方时，Chromium 才会接收滚轮消息（`RerouteMouseWheel`）。被挡住、最小化或处于隐身保活状态的窗口，永远不满足这个条件。所以 `desktop_scroll` 和 `desktop_pick` 改为通过辅助功能接口滚动：Windows 上用 IAccessible2 的 `scrollTo` / `scrollToPoint`，Linux 上用 AT-SPI 的 `Component.scroll_to` / `scroll_to_point`。由应用自己滚动它的内容，不移动指针，也不改变焦点。实测结果（`sidelane-windows/native/win/lab/WheelLab.cs`）：
+
+| 方法（Chromium 窗口） | 能否滚动 | 是否激活窗口 |
+|---|---|---|
+| IAccessible2 `scrollTo` / `scrollToPoint`、UIA `ScrollItemPattern` | 能 | 不激活（采用） |
+| UIA `ScrollPattern.Scroll` | 能 | **会激活** |
+| 投递 `WM_MOUSEWHEEL` / `WM_MOUSEHWHEEL`（含触控板式的小幅滚动、按住 Ctrl 的缩放） | 被丢弃 | - |
+
+- `desktop_pick` 会把选项移到所在列中间的选中行。它会再执行一遍来核对，因为 Chromium 更新外层容器位置有延迟。如果直接点选项，选项只会被滚到边缘，而不会停在选中行。
+- 双指缩放没有对应的辅助功能接口，所以桌面窗口不支持；浏览器里可以用 `browser_pinch`。
+- 浏览器页面还支持：滚轮、触控板式平滑滚动、手指滑动（触摸事件）、横向滚动、在指定元素处滚动、双指缩放、悬停和拖动。拖动验证码滑块会被拒绝，需要交给你处理。
 **在 Windows 上加载宿主：** `sidelane-windows` 全局安装后，核心会自动加载它；也可以在 `~/.sidelane/config.json` 里把 `"nativeHost"` 设成它的 `dist/index.js` 路径（或者用环境变量 `SIDELANE_NATIVE_HOST`）。开启了「智能应用控制」(Smart App Control) 的 Windows 会拒绝运行在本机编译的辅助程序，这时桌面工具会直接说明原因。
 
 ### 与其他电脑操控工具并存
