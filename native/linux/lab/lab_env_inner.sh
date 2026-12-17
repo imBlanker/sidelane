@@ -35,5 +35,5 @@ sleep 5
 pids+=($!)
 sleep 4
 
-export SIDELANE_LAB=1
+export SIDELANE_LAB=1 SIDELANE_LAB_WORK="$work"
 "$@"

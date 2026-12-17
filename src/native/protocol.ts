@@ -106,7 +106,24 @@ export interface NativeHost {
   screenshot(windowId: string): Promise<{ png: string }>;
   /** Why windows may be missing (e.g. accessibility disabled), or null if all is well. */
   diagnose?(): Promise<string | null>;
+  /**
+   * Make sure the app keeps processing the window although it is minimized or covered (apps such as
+   * Chromium throttle hidden windows), without activating it and without the user seeing it
+   * ("ghost mode" on Windows). Idempotent. Hosts whose platform does not throttle may omit it.
+   */
+  ensureRenderable?(windowId: string): Promise<Renderable>;
+  /** Undo ensureRenderable: give the window back its exact previous state (minimized, z-order, look). */
+  release?(windowId: string): Promise<void>;
   close(): void;
+}
+
+export interface Renderable {
+  /** The window is being kept rendering invisibly right now. */
+  ghosted: boolean;
+  wasMinimized: boolean;
+  coveredPercent: number | null;
+  /** The user brought the window to the front since the last call (it was made visible for them). */
+  userActivatedMeanwhile: boolean;
 }
 
 /** A native host module (e.g. `sidelane-windows`) exports this. */

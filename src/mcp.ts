@@ -45,11 +45,13 @@ act with refs (browser_click / browser_type / ...) -> browser_snapshot again to 
   of a whole form/application (e.g. 投递简历, 提交申请) is reserved for the user personally: never click it;
   when everything is ready, tell the user. Tools refuse such buttons.
 
-Desktop apps (Windows; e.g. WeChat mini-programs such as 粤就业): desktop_windows -> desktop_bind (exactly one
-window) -> desktop_snapshot -> desktop_click / desktop_type with refs ("w12") -> desktop_snapshot again.
+Desktop apps (Windows, Linux; e.g. WeChat mini-programs such as 粤就业): desktop_windows -> desktop_bind
+-> desktop_snapshot -> desktop_click / desktop_type with refs ("w12") -> desktop_snapshot again.
 - Actions use accessibility actions only and never take the user's focus; each result says so (verified).
-- The bound window must be visible (not minimized/covered; it needs NO focus). If it is covered, ask the user
-  to place it visibly. If the user is using that window, actions pause.
+- Windows may be covered, minimized or fullscreen-hidden: they are kept working invisibly while you act and
+  restored afterwards. Do not ask the user to rearrange windows. If the user is using a window, actions pause.
+- A group: desktop_bind {add:true} binds more windows (slots A, B, ...); desktop_snapshot {window} picks one;
+  refs stay valid per window until that window's next snapshot.
 - In mini-programs, opening/closing a picker can re-render the page and drop UNSAVED input: save a section
   before opening pickers of other fields, and re-check values with a snapshot/screenshot.`;
 
@@ -267,7 +269,7 @@ function registerDesktopTools(server: McpServer, desktop: DesktopSession): void 
     'desktop_windows',
     {
       title: 'List windows',
-      description: 'List visible top-level windows (optionally filtered by title) to find the one to bind.',
+      description: 'List top-level windows (incl. minimized; optionally filtered by title) to find the ones to bind.',
       inputSchema: { query: z.string().optional().describe('Part of the window title, e.g. "粤就业".') },
       annotations: { readOnlyHint: true },
     },
@@ -279,11 +281,16 @@ function registerDesktopTools(server: McpServer, desktop: DesktopSession): void 
     {
       title: 'Bind a window',
       description:
-        'Bind to exactly ONE native window (e.g. a WeChat mini-program). Only the bound window is ever touched. ' +
-        'Use the exact title; add exe (e.g. "WeChatAppEx.exe") to be strict.',
-      inputSchema: { title: z.string(), exe: z.string().optional() },
+        'Bind a native window (e.g. a WeChat mini-program); only bound windows are ever touched. Replaces the group, or ' +
+        'joins it with add=true. Use the exact title; add exe/app (e.g. "WeChatAppEx.exe") to be strict. The window may ' +
+        'be covered or minimized.',
+      inputSchema: {
+        title: z.string(),
+        exe: z.string().optional().describe('Executable (Windows) or application name (Linux).'),
+        add: z.boolean().optional().describe('Add to the bound group instead of replacing it.'),
+      },
     },
-    ({ title, exe }) => guarded(async () => text(await desktop.bind(title, exe))),
+    ({ title, exe, add }) => guarded(async () => text(await desktop.bind(title, exe, { add }))),
   );
 
   server.registerTool(
@@ -291,9 +298,10 @@ function registerDesktopTools(server: McpServer, desktop: DesktopSession): void 
     {
       title: 'Read window',
       description:
-        'Read the bound window as text with refs (w1, w2, ...). Text fields show the label before them and their value. ' +
-        'Refs are valid until the next snapshot.',
+        'Read a bound window as text with refs (w1, w2, ...). Text fields show the label before them and their value. ' +
+        "Refs of a window are valid until that window's next snapshot.",
       inputSchema: {
+        window: z.string().optional().describe('Slot letter (A, B, ...) or title of a bound window; default: the current one.'),
         query: z.string().optional(),
         offset: z.number().int().min(0).optional(),
         maxChars: z.number().int().min(1000).max(60000).optional(),
@@ -329,12 +337,13 @@ function registerDesktopTools(server: McpServer, desktop: DesktopSession): void 
     'desktop_screenshot',
     {
       title: 'Screenshot window',
-      description: 'PNG of the bound window, captured in the background (works while it is not focused).',
+      description: 'PNG of a bound window, captured in the background (also while covered or minimized). Windows only.',
+      inputSchema: { window: z.string().optional() },
       annotations: { readOnlyHint: true },
     },
-    () =>
+    ({ window }) =>
       guarded(async () => {
-        const s = await desktop.screenshot();
+        const s = await desktop.screenshot(window);
         const content: CallToolResult['content'] = [{ type: 'image', data: s.png, mimeType: 'image/png' }];
         if (s.note) content.push({ type: 'text', text: s.note });
         return { content };
@@ -343,7 +352,11 @@ function registerDesktopTools(server: McpServer, desktop: DesktopSession): void 
 
   server.registerTool(
     'desktop_unbind',
-    { title: 'Release window', description: 'Release the bound window when done.' },
-    () => guarded(async () => text(desktop.unbind())),
+    {
+      title: 'Release window(s)',
+      description: 'Release one bound window (slot or title) or all of them when done; windows get back their previous state.',
+      inputSchema: { window: z.string().optional() },
+    },
+    ({ window }) => guarded(async () => text(await desktop.unbind(window))),
   );
 }

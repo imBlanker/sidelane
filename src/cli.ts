@@ -70,6 +70,7 @@ async function serve(): Promise<void> {
   await server.connect(new StdioServerTransport());
 
   const shutdown = async () => {
+    await desktop.close(); // give every bound window back its previous state
     if (host) (await host.catch(() => null))?.close();
     await bridge.stop().catch(() => {});
     process.exit(0);

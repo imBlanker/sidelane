@@ -4,12 +4,29 @@
  *
  *   native/linux/lab/lab_env.sh npx vitest run --config vitest.e2e.config.ts test/e2e/linux-desktop.test.ts
  */
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DesktopSession } from '../../src/native/desktop.js';
 import { LinuxHost } from '../../src/native/linux.js';
 import { mergePolicy } from '../../src/policy/policy.js';
 
 const inLab = process.platform === 'linux' && process.env.SIDELANE_LAB === '1';
+
+/** Minimize / restore lab windows through the NESTED KWin (private session bus of the lab only). */
+function kwinMinimize(captionPrefix: string, minimized: boolean): void {
+  const dir = mkdtempSync(join(tmpdir(), 'sl-kwin-'));
+  const file = join(dir, 'm.js');
+  writeFileSync(file, `for (const w of workspace.windowList()) if (w.caption.startsWith(${JSON.stringify(captionPrefix)})) w.minimized = ${minimized};`);
+  const name = `sl${Date.now()}`;
+  const gd = (...a: string[]) => execFileSync('gdbus', ['call', '--session', '--dest', 'org.kde.KWin', ...a]).toString();
+  const id = /\((\d+),?\)/.exec(gd('--object-path', '/Scripting', '--method', 'org.kde.kwin.Scripting.loadScript', file, name))![1];
+  gd('--object-path', `/Scripting/Script${id}`, '--method', 'org.kde.kwin.Script.run');
+  execFileSync('sleep', ['0.5']);
+  gd('--object-path', '/Scripting', '--method', 'org.kde.kwin.Scripting.unloadScript', name);
+}
 
 describe.skipIf(!inLab)('Linux desktop layer in the lab (AT-SPI, KWin Wayland)', () => {
   let host: LinuxHost;
@@ -41,7 +58,7 @@ describe.skipIf(!inLab)('Linux desktop layer in the lab (AT-SPI, KWin Wayland)',
 
   it('GTK: types and presses in the background; focus stays with the user', async () => {
     const wins = await host.windows('GTKLAB');
-    expect(await desktop.bind(wins[0].title)).toMatch(/cannot measure overlap/);
+    expect(await desktop.bind(wins[0].title)).toMatch(/Bound A = "GTKLAB/);
     let snap = await desktop.snapshot();
     expect(snap).toMatch(/button "press me" \[ref=w\d+\]/);
     const typed = await desktop.type(ref(snap, /textbox[^\n]*\[ref=(w\d+)\]/), '张三 Alice');
@@ -75,6 +92,27 @@ describe.skipIf(!inLab)('Linux desktop layer in the lab (AT-SPI, KWin Wayland)',
     expect(snap).toMatch(/LAB d=1 b=1 .*hf=0/);
     await expect(desktop.type(ref(snap, /textbox[^\n]*\[ref=(w\d+)\]/), 'x')).rejects.toThrow(/does not allow setting text through accessibility/);
     expect(await userActive()).toBe(true);
+  });
+
+  it('works while the window is minimized (GTK + Chromium), focus untouched', async () => {
+    const gtk = (await host.windows('GTKLAB'))[0];
+    const chromium = (await host.windows('LAB d='))[0];
+    await desktop.bind(gtk.title);
+    await desktop.bind(chromium.title, undefined, { add: true });
+    kwinMinimize('GTKLAB', true);
+    kwinMinimize('LAB d=', true);
+    await new Promise((r) => setTimeout(r, 800));
+    const g = await desktop.snapshot({ window: 'A' });
+    expect(await desktop.type(ref(g, /textbox[^\n]*\[ref=(w\d+)\]/), 'minimized ok')).toMatch(/Focus untouched/);
+    expect(await desktop.click(ref(g, /button "press me" \[ref=(w\d+)\]/))).toMatch(/Focus untouched/);
+    const c = await desktop.snapshot({ window: 'B' });
+    expect(await desktop.click(ref(c, /button "real button" \[ref=(w\d+)\]/))).toMatch(/Focus untouched/);
+    await new Promise((r) => setTimeout(r, 400));
+    expect((await host.windows('GTKLAB'))[0].title).toMatch(/clicks=2 value=minimized ok/);
+    expect((await host.windows('LAB d='))[0].title).toMatch(/ b=2 /);
+    expect(await userActive()).toBe(true);
+    kwinMinimize('GTKLAB', false);
+    kwinMinimize('LAB d=', false);
   });
 
   it('refuses to tap text fields (that would only focus them)', async () => {

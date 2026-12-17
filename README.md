@@ -93,14 +93,14 @@ Run the Linux lab: `native/linux/lab/focus_lab.sh` (probes) and `native/linux/la
 Linux notes:
 
 - **Accessibility must be on.** Qt/KDE and Chromium/Electron apps only publish their UI when desktop accessibility is enabled (`org.a11y.Status.IsEnabled`). `desktop_windows` tells the agent when it is off. Enable it in KDE System Settings > Accessibility, or with `busctl --user set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true`. Then restart the app.
-- **Wayland limits.** Clients cannot see other windows' geometry or capture them. Overlap therefore cannot be measured, so the window must be kept visible by convention, and `desktop_screenshot` is unavailable.
+- **Wayland limits.** Clients cannot capture other windows, so `desktop_screenshot` is unavailable on Linux (use `desktop_snapshot`). Covered and minimized windows need no special handling there: the lab shows AT-SPI actions on minimized or fully covered GTK and Chromium windows take effect within ~50 ms and never activate them.
 
 Workflow: `desktop_windows` → `desktop_bind` (exactly one window) → `desktop_snapshot` → `desktop_click` / `desktop_type` → `desktop_snapshot`.
 
 Rules:
 
-- **Window identity.** Only the bound window is touched. It is identified by an id that is never reused while the window lives (HWND / AT-SPI object path) plus the process. Window chrome (close/minimize) is never exposed.
-- **Visibility.** The window must be visible but needs no focus. Covered or minimized Chromium apps are throttled, so where overlap can be measured (Windows), actions are refused while the window is more than 5% covered.
+- **Window identity.** Only bound windows are touched, either one or a group (`desktop_bind {add:true}`, slots A, B, ...). Each is identified by an id that is never reused while the window lives (HWND / AT-SPI object path) plus the process. Window chrome (close/minimize) is never exposed.
+- **Hidden windows work.** A window can be covered, minimized or behind a fullscreen app, and needs no focus. Chromium-based apps on Windows stop rendering such windows and throttle their timers, so taps would lag or get lost. The Windows host therefore keeps a bound window working in **ghost mode** while the agent acts: alpha 1/255 and click-through (invisible, the mouse passes through), topmost without activation, and restored without activation if it was minimized. 20 s after the last action, or on unbind or exit, it gets back its exact previous state: style, z-order, minimized. If you bring it to the front yourself (taskbar, Alt+Tab), it becomes visible immediately and the agent pauses. Ghost state is persisted, so even a crashed helper's successor restores it. Measured in `GhostLab.cs`: minimized 0 fps and `hidden`; ghosted 60 fps and `visible`, taps work.
 - **Conflict pause.** Actions wait while you are using that window.
 - **Focus check.** Every action reports a verified focus check. If focus were ever taken, it is restored and the binding stops.
 - **Final submission is yours.** Filling fields and per-section save/confirm buttons need no confirmation. The **final submission of a whole form** (投递简历 / 提交申请 / Apply now ...) is refused outright, reserved for the user (`policy.reserved`).
@@ -229,7 +229,7 @@ See the [design notes](docs/design.zh-CN.md) for the overall design.
 
 1. Browser: done (Chromium browsers).
 2. Desktop apps in place: done for Linux (AT-SPI) and Windows (MSAA, `sidelane-windows`).
-3. Next: one-click takeover for desktop windows; screenshots on Wayland through the KWin/portal screenshot APIs with the user's consent; X11 overlap measurement.
+3. Next: one-click takeover for desktop windows; screenshots on Wayland through the KWin/portal screenshot APIs with the user's consent.
 4. Android via ADB: virtual displays (`scrcpy --new-display`). Same user and same app data, so logins are shared and the main screen is untouched.
 5. Same-user virtual displays on Linux (headless Wayland compositors) for apps that must run off-screen; a "foreground lease" as the last resort.
 
