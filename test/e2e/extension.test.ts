@@ -142,34 +142,6 @@ describe('Sidelane end-to-end (real Chromium + extension)', () => {
     if (profile) rmSync(profile, { recursive: true, force: true });
   });
 
-  it('gestures: wheel/touchpad/finger scrolling, inner and horizontal scrollers, pinch, hover, drag; captcha sliders refused', async () => {
-    await session.navigate(`${base}/gestures`);
-    let snap = await session.snapshot();
-    const state = async () => {
-      await new Promise((r) => setTimeout(r, 400));
-      const s = await session.snapshot({ query: 'hx=' });
-      return Object.fromEntries([...s.matchAll(/(\w+)=([\d.]+)/g)].map((m) => [m[1], Number(m[2])]));
-    };
-    await session.scroll('right', 400, undefined, { within: refFor(snap, /text "wide"/) });
-    expect((await state()).hx).toBeGreaterThan(0);
-    await session.scroll('down', 300, undefined, { within: refFor(snap, /text "row 0"/), input: 'touchpad' });
-    let s = await state();
-    expect(s.ly).toBeGreaterThan(0);
-    expect(s.sy).toBe(0); // only the inner list moved
-    await session.scroll('down', 200, undefined, { within: refFor(snap, /text "touch only"/), input: 'touch' });
-    expect((await state()).tm).toBeGreaterThan(0);
-    await session.pinch(2);
-    expect((await state()).pw).toBeGreaterThan(0); // pinch-aware pages (maps) get ctrl+wheel, like a real touchpad pinch
-    await session.pinch(0.5);
-    snap = await session.snapshot();
-    await session.hover(refFor(snap, /button "hover me"/));
-    expect(await session.snapshot()).toContain('hover menu');
-    snap = await session.snapshot();
-    const dr = await session.drag(refFor(snap, /slider "volume"/), { dx: 120 });
-    const ds = await state();
-    expect(ds.knob, JSON.stringify({ ds, dr, snap: snap.split('\n').filter((l) => /slider|track/.test(l)) })).toBeGreaterThan(80);
-    await expect(session.drag(refFor(snap, /slider "拖动滑块完成验证"/), { dx: 200 })).rejects.toThrow(/captcha/);
-  });
   it('shares the user login session (HttpOnly cookie) with the agent window', async () => {
     const user = await context.newPage();
     await user.goto(`${base}/login?u=alice`);
@@ -390,6 +362,34 @@ describe('Sidelane end-to-end (real Chromium + extension)', () => {
     expect(await session.waitForControl(5000)).toContain('handed control back');
   });
 
+  it('gestures: wheel/touchpad/finger scrolling, inner and horizontal scrollers, pinch, hover, drag; captcha sliders refused', async () => {
+    await session.navigate(`${base}/gestures`);
+    let snap = await session.snapshot();
+    const state = async () => {
+      await new Promise((r) => setTimeout(r, 400));
+      const s = await session.snapshot({ query: 'hx=' });
+      return Object.fromEntries([...s.matchAll(/(\w+)=([\d.]+)/g)].map((m) => [m[1], Number(m[2])]));
+    };
+    await session.scroll('right', 400, undefined, { within: refFor(snap, /text "wide"/) });
+    expect((await state()).hx).toBeGreaterThan(0);
+    await session.scroll('down', 300, undefined, { within: refFor(snap, /text "row 0"/), input: 'touchpad' });
+    let s = await state();
+    expect(s.ly).toBeGreaterThan(0);
+    expect(s.sy).toBe(0); // only the inner list moved
+    await session.scroll('down', 200, undefined, { within: refFor(snap, /text "touch only"/), input: 'touch' });
+    expect((await state()).tm).toBeGreaterThan(0);
+    await session.pinch(2);
+    expect((await state()).pw).toBeGreaterThan(0); // pinch-aware pages (maps) get ctrl+wheel, like a real touchpad pinch
+    await session.pinch(0.5);
+    snap = await session.snapshot();
+    await session.hover(refFor(snap, /button "hover me"/));
+    expect(await session.snapshot()).toContain('hover menu');
+    snap = await session.snapshot();
+    const dr = await session.drag(refFor(snap, /slider "volume"/), { dx: 120 });
+    const ds = await state();
+    expect(ds.knob, JSON.stringify({ ds, dr, snap: snap.split('\n').filter((l) => /slider|track/.test(l)) })).toBeGreaterThan(80);
+    await expect(session.drag(refFor(snap, /slider "拖动滑块完成验证"/), { dx: 200 })).rejects.toThrow(/captcha/);
+  });
   it('closes the agent window', async () => {
     expect(await session.closeWindow()).toContain('Closed');
     expect(await session.status()).toContain('Agent window: not open');
