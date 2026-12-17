@@ -530,6 +530,8 @@ export class BrowserSession {
 
   async status(): Promise<string> {
     const lines: string[] = [];
+    // A session that just started may still be connecting to the shared service: give it a moment.
+    if (!this.bridge.connected) await this.bridge.waitForConnection(3_000);
     if (!this.bridge.connected) {
       lines.push('Extension: NOT connected.');
       return lines.join('\n');
