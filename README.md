@@ -90,7 +90,7 @@ The `desktop_*` tools drive bound native windows in the background: they read th
 
 | OS | Host | Status |
 |---|---|---|
-| Linux | AT-SPI 2, built in (`native/linux/sidelane_atspi.py`, needs python-gobject + at-spi2-core) | GTK and Qt apps: read, type, press. Chromium/Electron apps: read and tap; **typing is not possible** (they expose no EditableText on Linux), so use `browser_*` for web pages. Tested on KDE Plasma (Wayland). |
+| Linux | AT-SPI 2, built in (`native/linux/sidelane_atspi.py`, needs python-gobject + at-spi2-core) | GTK and Qt apps: read, type, press. Chromium/Electron apps: read and tap; **no typing via AT-SPI** when the app exposes no EditableText, so use `browser_*` for web pages. Tested on KDE Plasma (Wayland). |
 | Windows | MSAA, in the separate [`sidelane-windows`](https://github.com/imBlanker/sidelane-windows) package (`npm i -g sidelane-windows`) | WeChat mini-programs (WeChatAppEx), Electron, Win32: read, type, tap, screenshot. Verified on a real WeChat mini-program. |
 
 The channels are chosen by experiment, not by documentation. Each OS has a focus **lab** that runs the target apps in isolation (Windows: an invisible desktop; Linux: a private D-Bus session with a nested `kwin_wayland --virtual`) and measures whether each method activates the window:
@@ -105,6 +105,8 @@ The channels are chosen by experiment, not by documentation. Each OS has a focus
 Run the Linux lab: `native/linux/lab/focus_lab.sh` (probes) and `native/linux/lab/lab_env.sh npx vitest run --config vitest.e2e.config.ts test/e2e/linux-desktop.test.ts` (end to end). It needs KDE's `kwin_wayland` and Chromium.
 
 **Input-method lab (not a desktop tool).** On KDE/Xwayland, a window can keep focus but lose a half-typed Chinese word. Run `bash native/linux/lab/ime_lab.sh baseline`, then `shared` and `isolated` instead of `baseline`. Each run uses a private KWin, D-Bus, Fcitx5/Rime and two disposable Chromium profiles. The foreground types `ni`, pauses while the background types, then completes `hao`. With shared Fcitx the test reproduced `ni好` instead of `你好` (nonzero exit); with a separate GTK input context the foreground kept `你好` and the background got `sidelane测试`. This experiment needs Xwayland, python-xlib, Fcitx5 with its GTK module, and Rime with Pinyin. It does not enable typing in arbitrary Electron apps or change your IME.
+
+**Linux QQ 3.2.36 (one-off Xwayland test, not `desktop_type`).** With accessibility enabled and QQ launched with `GTK_IM_MODULE=gtk-im-context-simple`, a probe typed mixed English and Chinese into the background editor and pressed Send via AT-SPI. The draft was verified in the editor’s text child before sending. One outgoing message appeared, with no observed desktop focus change. The foreground used a US keyboard; only the lab above tested ongoing Pinyin composition. This launch mode can disable normal Fcitx input in QQ until a regular restart. Do not set it globally.
 
 Linux notes:
 

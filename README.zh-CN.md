@@ -89,7 +89,7 @@ Sidelane 在合适的那一层把问题拆开：**隔离"视图和输入"，共�
 
 | 系统 | 宿主 | 现状 |
 |---|---|---|
-| Linux | AT-SPI 2，内置（`native/linux/sidelane_atspi.py`，需要 python-gobject 和 at-spi2-core） | GTK、Qt 应用：读取、输入、点击都可以。Chromium/Electron 应用：可以读取和点击，但**不能输入文字**（它们在 Linux 上不提供可写文本接口），网页请改用 `browser_*` 工具。已在 KDE Plasma（Wayland）上测试 |
+| Linux | AT-SPI 2，内置（`native/linux/sidelane_atspi.py`，需要 python-gobject 和 at-spi2-core） | GTK、Qt 应用：读取、输入、点击都可以。Chromium/Electron 应用：可以读取和点击，但应用不提供可写文本接口时，**不能通过 AT-SPI 输入文字**，网页请改用 `browser_*` 工具。已在 KDE Plasma（Wayland）上测试 |
 | Windows | MSAA，放在独立的 [`sidelane-windows`](https://github.com/imBlanker/sidelane-windows) 包里（`npm i -g sidelane-windows`） | 微信小程序（WeChatAppEx）、Electron、Win32 程序：读取、输入、点击、截图都可以。已在真实的「粤就业」小程序上验证 |
 
 **操作方式是实测出来的，不是照文档选的。** 每个系统都有一套「焦点实验」：把目标应用放在隔离环境里运行，逐个方法测试会不会激活窗口。Windows 的隔离环境是一个隐藏桌面；Linux 的隔离环境是一个私有 D-Bus 会话，里面跑着一个嵌套的 `kwin_wayland --virtual`。结果如下：
@@ -104,6 +104,8 @@ Sidelane 在合适的那一层把问题拆开：**隔离"视图和输入"，共�
 Linux 上的实验命令：`native/linux/lab/focus_lab.sh` 逐项探测；`native/linux/lab/lab_env.sh npx vitest run --config vitest.e2e.config.ts test/e2e/linux-desktop.test.ts` 做端到端测试。需要 KDE 的 `kwin_wayland` 和 Chromium。
 
 **中文输入法实验（不是桌面工具）。** 窗口没失焦，不代表正在拼的字没被打断。运行 `bash native/linux/lab/ime_lab.sh baseline`，再把最后一个参数分别换成 `shared` 和 `isolated`。每轮都使用独立的 KWin、D-Bus、Fcitx5/Rime 和两个临时 Chromium 配置。前台打出 `ni`，等后台输入，再打 `hao` 并按空格。共用 Fcitx 时实测得到「ni好」（实验以非零状态退出）；后台使用独立 GTK 输入上下文时，前台得到「你好」，后台得到「sidelane测试」。需要 Xwayland、python-xlib、Fcitx5 及其 GTK 模块、带拼音方案的 Rime。实验不改用户的输入法，也不代表已支持给任意 Electron 应用打字。
+
+**Linux QQ 3.2.36 实测（Xwayland 单次实验，非 `desktop_type` 功能）。** 开启辅助功能，仅为本次 QQ 启动设置 `GTK_IM_MODULE=gtk-im-context-simple`。实验脚本在后台输入中英文，从编辑器的文本子节点核对草稿后，通过 AT-SPI 点击发送。聊天记录出现一条我方消息，未观察到桌面焦点切换。实测时前台使用美式键盘，正在拼音输入的情况只在上述隔离实验中验证过。这种启动方式可能使 QQ 无法正常使用 Fcitx，正常重启 QQ 即可恢复，请勿全局设置。
 
 **Linux 上的注意事项：**
 
