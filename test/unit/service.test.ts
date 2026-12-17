@@ -164,13 +164,35 @@ describe('shared desktop service', () => {
     expect(host2.calls).toEqual(['snapshot 42']);
   });
 
-  it('is one service per user, Sidelane home, version and desktop session', () => {
-    const base = serviceAddress('/h', '1.0.0', { DBUS_SESSION_BUS_ADDRESS: 'unix:a' });
-    expect(serviceAddress('/h', '1.0.0', { DBUS_SESSION_BUS_ADDRESS: 'unix:a' })).toBe(base);
-    expect(serviceAddress('/h', '1.0.1', { DBUS_SESSION_BUS_ADDRESS: 'unix:a' })).not.toBe(base);
-    expect(serviceAddress('/other', '1.0.0', { DBUS_SESSION_BUS_ADDRESS: 'unix:a' })).not.toBe(base);
-    expect(serviceAddress('/h', '1.0.0', { DBUS_SESSION_BUS_ADDRESS: 'unix:b' })).not.toBe(base);
-    expect(join(tmpdir(), 'x')).toBeTruthy();
+  it('is one service per user, Sidelane home and version - whatever environment the MCP client passes', () => {
+    const keep = { ...process.env };
+    try {
+      const base = serviceAddress('/h', '1.0.0');
+      // MCP clients that start servers with a minimal environment must still reach the same service.
+      for (const k of ['DBUS_SESSION_BUS_ADDRESS', 'WAYLAND_DISPLAY', 'DISPLAY']) delete process.env[k];
+      expect(serviceAddress('/h', '1.0.0')).toBe(base);
+      Object.assign(process.env, { DBUS_SESSION_BUS_ADDRESS: 'unix:x', WAYLAND_DISPLAY: 'wayland-9', DISPLAY: ':9' });
+      expect(serviceAddress('/h', '1.0.0')).toBe(base);
+      expect(serviceAddress('/h', '1.0.1')).not.toBe(base);
+      expect(serviceAddress('/other', '1.0.0')).not.toBe(base);
+      expect(join(tmpdir(), 'x')).toBeTruthy();
+    } finally {
+      process.env = keep;
+    }
+  });
+
+  it('retries in the background when the first connection fails', async () => {
+    const addr = address();
+    const c = session(addr, 'late');
+    let spawned = 0;
+    Object.assign(c as unknown as { o: { spawn: () => Promise<void>; connectTimeoutMs: number } }).o.spawn = async () => {
+      spawned++;
+    };
+    await expect(c.ensure()).rejects.toThrow(/did not start/);
+    await start(addr, new FakeHost());
+    for (let i = 0; i < 40 && !c.connected; i++) await wait(100);
+    expect(c.connected).toBe(true);
+    expect(spawned).toBeGreaterThan(0);
   });
 });
 

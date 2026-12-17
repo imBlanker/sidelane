@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
-import { readlinkSync } from 'node:fs';
+import { existsSync, readlinkSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { JsonLinesProcess } from './jsonl.js';
 import type {
@@ -56,6 +56,22 @@ export function signalDecision(line: string, id: string | null): ConsentDecision
   return null;
 }
 
+/**
+ * The helper reaches AT-SPI through the session bus. MCP clients sometimes start servers with a minimal
+ * environment (no DBUS_SESSION_BUS_ADDRESS): fall back to the systemd user bus of this user.
+ */
+function desktopEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  const uid = process.getuid?.();
+  if (uid !== undefined) {
+    env.XDG_RUNTIME_DIR ||= `/run/user/${uid}`;
+    if (!env.DBUS_SESSION_BUS_ADDRESS && existsSync(`${env.XDG_RUNTIME_DIR}/bus`)) {
+      env.DBUS_SESSION_BUS_ADDRESS = `unix:path=${env.XDG_RUNTIME_DIR}/bus`;
+    }
+  }
+  return env;
+}
+
 /** Linux desktop host: AT-SPI 2 through a small Python helper (python-gobject + at-spi2-core). */
 export class LinuxHost implements NativeHost {
   readonly platform = 'linux-atspi';
@@ -64,7 +80,7 @@ export class LinuxHost implements NativeHost {
 
   static async start(python = process.env.SIDELANE_PYTHON || 'python3'): Promise<LinuxHost> {
     try {
-      return new LinuxHost(await JsonLinesProcess.start(python, ['-u', ATSPI_HELPER], 'AT-SPI helper'));
+      return new LinuxHost(await JsonLinesProcess.start(python, ['-u', ATSPI_HELPER], 'AT-SPI helper', { env: desktopEnv() }));
     } catch (e) {
       throw new Error(
         `${(e as Error).message}\nThe Linux desktop tools need python3 with PyGObject and at-spi2-core ` +

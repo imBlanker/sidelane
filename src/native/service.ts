@@ -27,10 +27,15 @@ const OPTIONAL_METHODS = ['diagnose', 'ensureRenderable', 'release', 'activity',
 /** Extension methods only the service itself may send. */
 const SERVICE_ONLY_EXT_METHODS = new Set(['domain.retain']);
 
-/** Address of the service for this user, Sidelane home, version and desktop session. */
-export function serviceAddress(home: string, version: string, env: NodeJS.ProcessEnv = process.env): string {
+/**
+ * Address of the service for this user, Sidelane home and version. Deliberately NOT keyed by display or
+ * D-Bus variables: MCP clients often start servers with a minimal environment (the MCP SDK's default
+ * whitelist, Codex), and two services for one user would fight over the browser port. (The three empty
+ * fields keep the addresses of earlier versions on Windows, where those variables never existed.)
+ */
+export function serviceAddress(home: string, version: string): string {
   const key = createHash('sha256')
-    .update([userInfo().username, home, version, env.DBUS_SESSION_BUS_ADDRESS ?? '', env.WAYLAND_DISPLAY ?? '', env.DISPLAY ?? ''].join('|'))
+    .update([userInfo().username, home, version, '', '', ''].join('|'))
     .digest('hex')
     .slice(0, 16);
   if (process.platform === 'win32') return `\\\\.\\pipe\\sidelane-${key}`;
@@ -189,6 +194,7 @@ export class SidelaneService {
     c.authed = true;
     c.sessionId = m.sessionId.slice(0, 80);
     c.label = typeof m.label === 'string' ? m.label.slice(0, 120) : c.label;
+    this.o.log(`session joined: ${c.label}`);
     // The same session reconnecting: it keeps its windows and domain.
     const back = this.dropping.get(c.sessionId);
     if (back) {
@@ -443,7 +449,7 @@ export class ServiceClient extends EventEmitter {
     if (this.closed) return Promise.reject(new Error('closed'));
     if (this.connecting) return this.connecting;
     if (this.connected) return Promise.resolve();
-    this.connecting = (async () => {
+    const attempt = (async () => {
       const s = await this.dial();
       this.ready = false;
       this.sock = s;
@@ -453,10 +459,16 @@ export class ServiceClient extends EventEmitter {
       const hello = (await this.request({ op: 'hello', token: this.o.token, sessionId: this.o.sessionId, label: this.o.label }, 30_000)) as {
         extConnected: boolean;
       };
-      this.extConnected = !!hello.extConnected;
+      this.extConnected = Boolean(hello.extConnected);
       this.ready = true;
       this.emit('connected');
-    })().finally(() => (this.connecting = null));
+    })();
+    this.connecting = attempt.finally(() => (this.connecting = null));
+    // A failed first attempt (service still starting, port busy...) is retried in the background, so the
+    // session shows up in the browser without waiting for its first tool call.
+    this.connecting.catch(() => {
+      if (!this.closed) this.scheduleReconnect(1_000);
+    });
     return this.connecting;
   }
 
