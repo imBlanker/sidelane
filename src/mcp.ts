@@ -365,10 +365,11 @@ function registerDesktopTools(server: McpServer, desktop: DesktopSession): void 
         title: z.string(),
         exe: z.string().optional().describe('Executable (Windows) or application name (Linux).'),
         add: z.boolean().optional().describe('Add to the bound group instead of replacing it.'),
+        id: z.string().optional().describe('Window id from desktop_windows: picks one of several windows with the same title.'),
         reason: z.string().optional().describe("What you want to do in this app, in the user's language; shown in the permission prompt."),
       },
     },
-    ({ title, exe, add, reason }) => guarded(async () => text(await desktop.bind(title, exe, { add, reason }))),
+    ({ title, exe, add, reason, id }) => guarded(async () => text(await desktop.bind(title, exe, { add, reason, id }))),
   );
 
   server.registerTool(

@@ -124,17 +124,19 @@ export class DesktopSession {
    * Bind a window. By default it replaces the group; with add=true it joins the group.
    * The title must match exactly, or uniquely contain the query.
    */
-  async bind(title: string, app?: string, opts: { add?: boolean; reason?: string } = {}): Promise<string> {
+  async bind(title: string, app?: string, opts: { add?: boolean; reason?: string; id?: string } = {}): Promise<string> {
     const host = await this.host();
-    const wins = (await host.windows(title)).filter((w) => !app || w.app.toLowerCase() === app.toLowerCase());
-    const exact = wins.filter((w) => w.title === title);
+    // An id (from desktop_windows) picks one of several windows with the same title (e.g. QQ: all "QQ").
+    const all = opts.id ? await host.windows() : await host.windows(title);
+    const wins = all.filter((w) => (!app || w.app.toLowerCase() === app.toLowerCase()) && (!opts.id || w.id === opts.id));
+    const exact = wins.filter((w) => opts.id || w.title === title);
     const pick = exact.length === 1 ? exact[0] : wins.length === 1 ? wins[0] : null;
     if (!pick) {
       const hint = wins.length === 0 && host.diagnose ? await host.diagnose().catch(() => null) : null;
       throw new DesktopError(
         wins.length === 0
           ? `No window titled ${JSON.stringify(title)}${app ? ` from ${app}` : ''}. Is it open? (desktop_windows lists candidates)${hint ? `\n${hint}` : ''}`
-          : `Ambiguous: ${wins.length} windows match. Use the exact title and/or app:\n${wins.map((w) => `- ${JSON.stringify(w.title)} (${w.app})`).join('\n')}`,
+          : `Ambiguous: ${wins.length} windows match. Use the exact title and/or app, or the id:\n${wins.map((w) => `- ${JSON.stringify(w.title)} (${w.app}, id=${w.id})`).join('\n')}`,
       );
     }
     let b = this.bound.get(pick.id);

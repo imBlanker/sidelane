@@ -560,3 +560,14 @@ describe('final submission: the user decides in the conversation', () => {
     expect(() => mergePolicy({ reserved: { mode: 'sometimes' as never } })).toThrow(/ask-user \| refuse/);
   });
 });
+
+describe('several windows with the same title (e.g. QQ: all "QQ")', () => {
+  it('binds the one given by id, and lists ids when the title is ambiguous', async () => {
+    const { host, d } = setup();
+    const real = host.windows.bind(host);
+    host.windows = async (q?: string) => (await real()).map((w) => ({ ...w, title: 'QQ' })).filter((w) => !q || w.title.includes(q));
+    await expect(d.bind('QQ')).rejects.toThrow(/Ambiguous: 2 windows match[\s\S]*id=42[\s\S]*id=43/);
+    expect(await d.bind('QQ', undefined, { id: '43' })).toMatch(/Bound A = "QQ" \(WeChatAppEx.exe, id=43\)/);
+    await expect(d.bind('QQ', undefined, { id: '99' })).rejects.toThrow(/No window/);
+  });
+});
