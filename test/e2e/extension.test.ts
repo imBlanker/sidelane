@@ -11,6 +11,7 @@ import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { chromium, type BrowserContext, type Worker } from 'playwright';
 import { Bridge } from '../../src/bridge.js';
+import { ScopedBridge } from '../../src/browser/scoped.js';
 import { BrowserSession } from '../../src/browser/session.js';
 import { mergePolicy } from '../../src/policy/policy.js';
 
@@ -69,7 +70,10 @@ describe('Sidelane end-to-end (real Chromium + extension)', () => {
   let site: Server;
   let base: string;
   let bridge: Bridge;
+  /** Agent A's view of the extension (what the shared service gives each agent session). */
+  let agent: ScopedBridge;
   let session: BrowserSession;
+  const POLICY = mergePolicy({ conflict: { mode: 'ignore' }, confirm: { timeoutMs: 20_000 } });
   let context: BrowserContext;
   let sw: Worker;
   let profile: string;
@@ -84,7 +88,8 @@ describe('Sidelane end-to-end (real Chromium + extension)', () => {
       if (name === 'domain.error') domainErrors.push(data);
     });
     // Headless "user" tabs share 127.0.0.1 with the agent, so conflict pausing is unit-tested instead.
-    session = new BrowserSession(bridge, mergePolicy({ conflict: { mode: 'ignore' }, confirm: { timeoutMs: 20_000 } }));
+    agent = new ScopedBridge(bridge, 'agent-A', 'Agent A');
+    session = new BrowserSession(agent, POLICY);
 
     profile = mkdtempSync(join(tmpdir(), 'sidelane-e2e-'));
     context = await chromium.launchPersistentContext(profile, {
@@ -214,16 +219,16 @@ describe('Sidelane end-to-end (real Chromium + extension)', () => {
   it('extension enforces its boundary: allowlist, agent-window-only, pause switch', async () => {
     const tabs = await sw.evaluate(() => chrome.tabs.query({}).then((ts) => ts.map((t) => ({ id: t.id, url: t.url }))));
     const userTab = tabs.find((t) => t.url?.includes('/login'))!;
-    const agentTab = (await bridge.request<Array<{ tabId: number }>>('agent.tabs'))[0];
+    const agentTab = (await agent.request<Array<{ tabId: number }>>('agent.tabs'))[0];
 
-    await expect(bridge.request('cdp', { tabId: agentTab.tabId, method: 'Network.getAllCookies', params: {} })).rejects.toThrow(
+    await expect(agent.request('cdp', { tabId: agentTab.tabId, method: 'Network.getAllCookies', params: {} })).rejects.toThrow(
       /not allowed/,
     );
     await expect(
-      bridge.request('cdp', { tabId: userTab.id, method: 'Runtime.evaluate', params: { expression: 'document.cookie' } }),
-    ).rejects.toThrow(/not in the Sidelane agent window/);
+      agent.request('cdp', { tabId: userTab.id, method: 'Runtime.evaluate', params: { expression: 'document.cookie' } }),
+    ).rejects.toThrow(/not in your Sidelane agent window/);
     await expect(
-      bridge.request('cdp', { tabId: agentTab.tabId, method: 'Page.navigate', params: { url: 'file:///etc/passwd' } }),
+      agent.request('cdp', { tabId: agentTab.tabId, method: 'Page.navigate', params: { url: 'file:///etc/passwd' } }),
     ).rejects.toThrow(/only http/);
 
     await sw.evaluate(() => chrome.storage.local.set({ paused: true }));
@@ -265,7 +270,7 @@ describe('Sidelane end-to-end (real Chromium + extension)', () => {
     // A tab not spawned by the domain is never adopted, even when the browser routes it into the agent
     // window because that was the "last active" one (like a link clicked in another app): it is evicted.
     await new Promise((r) => setTimeout(r, 5200)); // past the attribution window after the agent's last input
-    const { agentWindowId } = (await sw.evaluate(() => chrome.storage.session.get('agentWindowId'))) as { agentWindowId: number };
+    const agentWindowId = (await sw.evaluate(() => (globalThis as any).sidelane.domains())).find((d: any) => d.id === 'agent-A').windowId as number;
     const strayId = (await sw.evaluate(
       async (w) => (await chrome.tabs.create({ windowId: w, url: 'about:blank#stray' })).id,
       agentWindowId,
@@ -277,14 +282,14 @@ describe('Sidelane end-to-end (real Chromium + extension)', () => {
     const userTab = await context.newPage();
     await userTab.goto(`${base}/whoami?mine=1`);
     await new Promise((r) => setTimeout(r, 300));
-    const all = await bridge.request<Array<{ url: string }>>('agent.tabs');
+    const all = await agent.request<Array<{ url: string }>>('agent.tabs');
     expect(all.some((t) => t.url.includes('mine=1')), JSON.stringify({ all, errors: domainErrors })).toBe(false);
     await userTab.close();
     await sw.evaluate((id) => chrome.tabs.remove(id), strayId);
   });
 
   it('intercepts native file pickers while the agent is in control', async () => {
-    await session.tabsAction('select', { tabId: (await bridge.request<Array<{ tabId: number; kind?: string }>>('agent.tabs')).find((t) => t.kind === 'main')!.tabId });
+    await session.tabsAction('select', { tabId: (await agent.request<Array<{ tabId: number; kind?: string }>>('agent.tabs')).find((t) => t.kind === 'main')!.tabId });
     await session.navigate(`${base}/form`);
     const snap = await session.snapshot();
     const r = await session.click(refFor(snap, /button "Upload file"|"Upload file"/));
@@ -293,7 +298,7 @@ describe('Sidelane end-to-end (real Chromium + extension)', () => {
 
   it('one-click takeover blocks the agent for the whole domain; handback resumes with a note', async () => {
     await session.navigate(`${base}/form`);
-    const agentTab = (await bridge.request<Array<{ tabId: number; kind?: string }>>('agent.tabs')).find((t) => t.kind === 'main')!;
+    const agentTab = (await agent.request<Array<{ tabId: number; kind?: string }>>('agent.tabs')).find((t) => t.kind === 'main')!;
 
     await sw.evaluate(() => (globalThis as any).sidelane.toggleControl());
     expect(await sw.evaluate(() => (globalThis as any).sidelane.getControl())).toBe('human');
@@ -302,7 +307,7 @@ describe('Sidelane end-to-end (real Chromium + extension)', () => {
     await expect(session.navigate(`${base}/whoami`)).rejects.toThrow(/taken over/);
     // enforced by the extension itself, not only by the server
     await expect(
-      bridge.request('cdp', { tabId: agentTab.tabId, method: 'Runtime.evaluate', params: { expression: '1' } }),
+      agent.request('cdp', { tabId: agentTab.tabId, method: 'Runtime.evaluate', params: { expression: '1' } }),
     ).rejects.toThrow(/taken over/);
     expect(await session.status()).toContain('the USER has taken over');
 
@@ -334,5 +339,70 @@ describe('Sidelane end-to-end (real Chromium + extension)', () => {
   it('closes the agent window', async () => {
     expect(await session.closeWindow()).toContain('Closed');
     expect(await session.status()).toContain('Agent window: not open');
+  });
+
+  it('two agent sessions at once: own windows, isolated tabs, own takeover and confirmations', async () => {
+    const other = new ScopedBridge(bridge, 'agent-B', 'Agent B');
+    const sessionB = new BrowserSession(other, POLICY);
+    await session.navigate(`${base}/form`);
+    await sessionB.navigate(`${base}/whoami`);
+    const ds = (await sw.evaluate(() => (globalThis as any).sidelane.domains())) as Array<{ id: string; label: string; windowId: number }>;
+    const a = ds.find((d) => d.id === 'agent-A')!;
+    const b = ds.find((d) => d.id === 'agent-B')!;
+    expect(b.label).toBe('Agent B');
+    expect(a.windowId).not.toBe(b.windowId);
+
+    // each sees only its own tabs; B cannot drive A's tab even when it names it
+    const tabsA = await agent.request<Array<{ tabId: number }>>('agent.tabs');
+    const tabsB = await other.request<Array<{ tabId: number }>>('agent.tabs');
+    expect(tabsA.some((x) => tabsB.some((y) => y.tabId === x.tabId))).toBe(false);
+    await expect(other.request('cdp', { tabId: tabsA[0].tabId, method: 'Runtime.evaluate', params: { expression: '1' } })).rejects.toThrow(
+      /not in your Sidelane agent window/,
+    );
+    // ... a domain id smuggled into the params is overridden by the scope
+    await expect(
+      other.request('cdp', { domain: 'agent-A', tabId: tabsA[0].tabId, method: 'Runtime.evaluate', params: { expression: '1' } }),
+    ).rejects.toThrow(/not in your Sidelane agent window/);
+    expect(await sessionB.snapshot()).toContain('Signed in as: alice'); // same login for both
+
+    // the user takes over A: B keeps working
+    await sw.evaluate((id) => (globalThis as any).sidelane.setControl('human', {}, id), 'agent-A');
+    await new Promise((r) => setTimeout(r, 200));
+    await expect(session.snapshot()).rejects.toThrow(/taken over/);
+    expect(await sessionB.snapshot()).toContain('Signed in as: alice');
+    await sw.evaluate((id) => (globalThis as any).sidelane.setControl('agent', {}, id), 'agent-A');
+    expect(await session.waitForControl(5000)).toContain('handed control back');
+
+    // B's confirmation goes to B only, labelled with B's name
+    await sessionB.navigate(`${base}/form`);
+    const settle = <T>(p: Promise<T>) => p.then((v) => ({ ok: true as const, v }), (e: Error) => ({ ok: false as const, e }));
+    const ordering = settle(sessionB.click(refFor(await sessionB.snapshot(), /button "提交订单"/), { reason: 'e2e B' }));
+    let pending: Array<{ id: string; label: string; domain: string }> = [];
+    for (let i = 0; i < 100 && !pending.length; i++) {
+      pending = await sw.evaluate(() => (globalThis as any).sidelane.pendingList());
+      if (!pending.length) await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(pending[0]).toMatchObject({ label: 'Agent B', domain: 'agent-B' });
+    await sw.evaluate((id) => (globalThis as any).sidelane.respond(id, true), pending[0].id);
+    const done = await ordering;
+    if (!done.ok) throw done.e;
+
+    // A acting on the same site right after B is told about B (same login, cart ...)
+    const r = await session.click(refFor(await session.snapshot(), /button "Save"/));
+    expect(r.warnings.join('\n')).toMatch(/another agent session \(Agent B\) is working on/);
+
+    // B's session ends: its window holds a page, so it is kept for the user but no longer B's
+    await other.release();
+    const left = (await sw.evaluate(() => (globalThis as any).sidelane.domains())) as Array<{ id: string }>;
+    expect(left.map((d) => d.id)).toEqual(['agent-A']);
+    expect((await sw.evaluate((w) => chrome.windows.get(w).then(() => true, () => false), b.windowId))).toBe(true);
+    await sw.evaluate((w) => chrome.windows.remove(w), b.windowId);
+
+    // a session that ends with only a blank window: the window is closed
+    const blank = new ScopedBridge(bridge, 'agent-C', 'Agent C');
+    const w = await blank.request<{ windowId: number }>('agent.ensureWindow');
+    await blank.release();
+    expect((await sw.evaluate((id) => chrome.windows.get(id).then(() => true, () => false), w.windowId))).toBe(false);
+    await session.closeWindow();
   });
 });

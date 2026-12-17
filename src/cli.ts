@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { randomUUID } from 'node:crypto';
 import { appendFileSync, readFileSync, renameSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -10,7 +11,7 @@ import { ConsentStore } from './native/consent.js';
 import { DesktopSession } from './native/desktop.js';
 import { createNativeHost, spawnDetached } from './native/hosts.js';
 import type { NativeHost } from './native/protocol.js';
-import { DesktopService, RemoteHost, serviceAddress } from './native/service.js';
+import { RemoteBridge, RemoteHost, ServiceClient, SidelaneService, serviceAddress } from './native/service.js';
 import { createMcpServer } from './mcp.js';
 import { WS_PATH } from './protocol.js';
 
@@ -44,35 +45,25 @@ async function serve(): Promise<void> {
   const { config, path, created } = loadConfig();
   if (created) log(`created ${path} with a new pairing token — run \`sidelane token\` to pair the extension`);
 
-  const bridge = new Bridge({
-    port: config.port,
-    token: config.token,
-    extensionIds: config.extensionIds,
-    serverVersion: version(),
-    log,
-  });
-  try {
-    await bridge.start();
-  } catch (e) {
-    // Keep serving MCP so the agent gets a clear error instead of a dead server.
-    log(`cannot listen on 127.0.0.1:${config.port} (${(e as Error).message}). Is another Sidelane server running?`);
-  }
-
-  const session = new BrowserSession(bridge, config.policy);
-
-  // Native desktop control: AT-SPI on Linux (built in), MSAA on Windows (sidelane-windows plugin), run by
-  // the shared desktop service (one per user desktop, shared by all agent sessions; started on first use).
+  // Everything that needs one owner per desktop (the browser extension's connection, the native helper)
+  // lives in the shared Sidelane service, started on first use and shared by all agent sessions.
   const home = configDir();
   const binDir = join(home, 'bin');
+  const client = new ServiceClient({
+    address: serviceAddress(home, version()),
+    token: config.token,
+    sessionId: randomUUID(),
+    label: `agent, pid ${process.pid}`,
+    spawn: () => spawnDetached({ binDir, module: config.nativeHost }, process.execPath, [CLI, 'service']),
+  });
+  // Connect now, so the extension can open this session's agent window as soon as the agent asks.
+  client.ensure().catch((e) => log(`Sidelane service: ${(e as Error).message} (retrying)`));
+  const session = new BrowserSession(new RemoteBridge(client), config.policy);
+
+  // Native desktop control: AT-SPI on Linux (built in), MSAA on Windows (sidelane-windows plugin).
   let host: Promise<NativeHost> | null = null;
-  let clientName = 'agent';
   const getHost = (): Promise<NativeHost> => {
-    host ??= RemoteHost.connect({
-      address: serviceAddress(home, version()),
-      token: config.token,
-      label: `${clientName}, pid ${process.pid}`,
-      spawn: () => spawnDetached({ binDir, module: config.nativeHost }, process.execPath, [CLI, 'desktop-service']),
-    }).catch((e) => {
+    host ??= RemoteHost.create(client).catch((e) => {
       host = null;
       throw e;
     });
@@ -84,14 +75,16 @@ async function serve(): Promise<void> {
 
   const server = createMcpServer(session, version(), desktop);
   server.server.oninitialized = () => {
-    clientName = server.server.getClientVersion()?.name ?? clientName;
+    const name = server.server.getClientVersion()?.name;
+    if (name) client.setLabel(`${name}, pid ${process.pid}`);
   };
   await server.connect(new StdioServerTransport());
 
   const shutdown = async () => {
-    await desktop.close(); // give every bound window back its previous state
-    if (host) (await host.catch(() => null))?.close();
-    await bridge.stop().catch(() => {});
+    // Give every bound window back its previous state; the service releases this session's browser
+    // domain when the connection closes (it does that too if this process is killed).
+    await desktop.close();
+    client.close();
     process.exit(0);
   };
   process.stdin.on('close', shutdown);
@@ -101,11 +94,11 @@ async function serve(): Promise<void> {
 
 const CLI = fileURLToPath(import.meta.url);
 
-/** The shared desktop service (started detached by the first agent session that uses desktop tools). */
-async function desktopService(): Promise<void> {
+/** The shared Sidelane service (started detached by the first agent session). */
+async function sidelaneService(): Promise<void> {
   const { config } = loadConfig();
   const home = configDir();
-  const logFile = join(home, 'desktop-service.log');
+  const logFile = join(home, 'service.log');
   const log = (msg: string) => {
     try {
       if ((statSync(logFile, { throwIfNoEntry: false })?.size ?? 0) > 1_000_000) renameSync(logFile, `${logFile}.old`);
@@ -114,15 +107,25 @@ async function desktopService(): Promise<void> {
       /* logging is best effort */
     }
   };
-  const service = new DesktopService({
+  const bridge = new Bridge({
+    port: config.port,
+    token: config.token,
+    extensionIds: config.extensionIds,
+    serverVersion: version(),
+    log,
+  });
+  let bridgeTimer: NodeJS.Timeout | null = null;
+  const service = new SidelaneService({
     address: serviceAddress(home, version()),
     token: config.token,
+    bridge,
     preview: config.desktop.preview,
     createHost: () => createNativeHost({ binDir: join(home, 'bin'), module: config.nativeHost }),
     log,
     onExit: () => {
       log('idle: exiting');
-      process.exit(0);
+      if (bridgeTimer) clearInterval(bridgeTimer);
+      void bridge.stop().finally(() => process.exit(0));
     },
   });
   try {
@@ -131,7 +134,20 @@ async function desktopService(): Promise<void> {
     if ((e as NodeJS.ErrnoException).code === 'EADDRINUSE') process.exit(0); // another one serves this desktop
     throw e;
   }
-  log(`desktop service ${version()} listening`);
+  log(`service ${version()} listening`);
+  // The extension port may still be held (e.g. by an older Sidelane until its sessions end): keep trying.
+  const startBridge = async () => {
+    try {
+      await bridge.start();
+      bridge.listenError = undefined;
+      if (bridgeTimer) clearInterval(bridgeTimer);
+      bridgeTimer = null;
+    } catch (e) {
+      log(`cannot listen on 127.0.0.1:${config.port} (${(e as Error).message}); retrying`);
+      bridgeTimer ??= setInterval(() => void startBridge(), 5_000);
+    }
+  };
+  await startBridge();
   const stop = () => void service.stop();
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
@@ -179,9 +195,10 @@ switch (cmd) {
   case 'pair':
     printToken();
     break;
+  case 'service':
   case 'desktop-service':
-    desktopService().catch((e) => {
-      process.stderr.write(`[sidelane] desktop service: ${(e as Error).stack ?? e}\n`);
+    sidelaneService().catch((e) => {
+      process.stderr.write(`[sidelane] service: ${(e as Error).stack ?? e}\n`);
       process.exit(1);
     });
     break;

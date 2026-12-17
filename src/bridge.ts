@@ -55,6 +55,7 @@ export class Bridge extends EventEmitter implements BridgeLike {
   private readonly opts: Required<Omit<BridgeOptions, 'log'>> & { log: (m: string) => void };
   clientInfo?: ClientInfo;
   listenError?: string;
+  private lastOldExtLog = 0;
 
   constructor(opts: BridgeOptions) {
     super();
@@ -149,8 +150,17 @@ export class Bridge extends EventEmitter implements BridgeLike {
           ws.close(4001, 'unauthorized');
           return;
         }
-        authed = true;
         clearTimeout(helloTimer);
+        if ((msg.protocol ?? 1) < PROTOCOL_VERSION) {
+          // An old extension would ignore domains and mix several agents' windows: refuse it clearly.
+          if (Date.now() - this.lastOldExtLog > 600_000) {
+            this.lastOldExtLog = Date.now(); // it retries every few seconds: log it now and then
+            this.opts.log(`rejected extension v${msg.extVersion ?? '?'}: protocol ${msg.protocol ?? 1} < ${PROTOCOL_VERSION}; reload it`);
+          }
+          ws.close(4003, 'extension too old: reload it in chrome://extensions');
+          return;
+        }
+        authed = true;
         if (this.client && this.client !== ws) {
           // Newest connection wins (e.g. the extension service worker restarted).
           this.client.close(4002, 'replaced by a newer connection');

@@ -112,5 +112,23 @@
   },
   "handoffHeading": {
     "message": "Agent 请你接管"
+  },
+  "controlAgentShort": {
+    "message": "Agent 操作中"
+  },
+  "noAgents": {
+    "message": "目前没有 Agent 窗口。"
+  },
+  "controlHumanShort": {
+    "message": "你在操作"
+  },
+  "ended": {
+    "message": "已结束"
+  },
+  "agentsHeading": {
+    "message": "Agent 会话"
+  },
+  "statusOutdated": {
+    "message": "版本不匹配：请在 chrome://extensions 里重新加载扩展，并更新 Sidelane"
   }
 }

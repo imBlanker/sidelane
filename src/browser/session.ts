@@ -16,7 +16,7 @@ import { HUMAN_CONTROL_MSG, describeAdoption, diffTabs } from './control.js';
 import type { Policy } from '../policy/policy.js';
 import { assessSensitivity, normalizeName, RESERVED_HINT, reservedReason, truncate } from '../policy/sensitive.js';
 import { conflictReason } from '../policy/conflict.js';
-import { hostOfUrl } from '../policy/site.js';
+import { hostOfUrl, sameSite, siteOf } from '../policy/site.js';
 import { keyDef, keyEvents } from './keys.js';
 import { parseRef, renderSnapshot, type AXNode, type SnapshotOptions } from './snapshot.js';
 
@@ -233,15 +233,29 @@ export class BrowserSession {
     }
   }
 
-  /** Pause while the human is busy with the same site (shared session). */
+  /**
+   * Pause while the human is busy with the same site (shared session). Another agent session on the
+   * same site is reported in any mode: it shares the user's login, cart and tokens with this one. That
+   * is a warning, not a pause (two agents waiting for each other would deadlock).
+   */
   private async guardConflict(tab: AgentTab, warnings: string[], extraUrl?: string): Promise<void> {
     const { mode, waitMs, siteGroups } = this.policy.conflict;
-    if (mode === 'ignore') return;
     const deadline = this.now() + waitMs;
     const hosts = [hostOfUrl(tab.url), hostOfUrl(extraUrl)];
     let first = true;
     for (;;) {
       const focus = await this.bridge.request<UserFocus>('user.focus');
+      if (first) {
+        for (const p of focus.peers ?? []) {
+          if (p.hostname && hosts.some((h) => h && sameSite(h, p.hostname!, siteGroups))) {
+            warnings.push(
+              `Note: another agent session (${p.label}) is working on ${siteOf(p.hostname)} right now, with the same login. ` +
+                'Avoid actions that would clash (cart, checkout, the same form); ask the user if unsure.',
+            );
+          }
+        }
+      }
+      if (mode === 'ignore') return;
       const reason = conflictReason(focus, hosts, siteGroups);
       if (!reason) return;
       if (mode === 'warn') {
@@ -334,7 +348,7 @@ export class BrowserSession {
         if (r.result.value === 'complete') return;
       } catch (e) {
         // The tab is gone (e.g. a popup that closed itself after the click): nothing to wait for.
-        if (/does not exist|No tab with id|not in the Sidelane/i.test((e as Error).message)) return;
+        if (/does not exist|No tab with id|not in (your|the) Sidelane/i.test((e as Error).message)) return;
         /* otherwise navigating: the context is being replaced */
       }
       await this.sleep(250);
@@ -520,6 +534,9 @@ export class BrowserSession {
     const st = await this.bridge.request<ExtStatus>('ext.status');
     if (st.control) this.control = st.control;
     lines.push(`Extension: connected (v${st.version})${st.paused ? ' — PAUSED by the user' : ''}`);
+    if ((st.domains ?? 0) > 1 || ((st.domains ?? 0) === 1 && st.agentWindowId === null)) {
+      lines.push('Other agent sessions also use this browser, each in its own agent window; you only see and touch yours.');
+    }
     lines.push(
       this.control === 'human'
         ? 'Control: the USER has taken over (call browser_wait_for_control).'

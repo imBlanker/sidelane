@@ -112,5 +112,23 @@
   },
   "handoffHeading": {
     "message": "The agent asks you to take over"
+  },
+  "controlAgentShort": {
+    "message": "agent"
+  },
+  "noAgents": {
+    "message": "No agent window open."
+  },
+  "controlHumanShort": {
+    "message": "you"
+  },
+  "ended": {
+    "message": "ended"
+  },
+  "agentsHeading": {
+    "message": "Agent sessions"
+  },
+  "statusOutdated": {
+    "message": "Version mismatch: reload the extension in chrome://extensions and update Sidelane"
   }
 }

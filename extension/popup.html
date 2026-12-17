@@ -27,6 +27,12 @@
       .card .ctx { color: var(--muted); font-size: 12px; margin-top: 2px; word-break: break-all; }
       .hint { color: var(--muted); font-size: 12px; margin-top: 6px; }
       code { font-size: 12px; }
+      .agent { border: 1px solid rgba(127,127,127,.35); border-radius: 6px; padding: 8px; margin-bottom: 8px; }
+      .agentHead { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+      .agentName { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .pill { font-size: 11px; padding: 1px 7px; border-radius: 9px; white-space: nowrap; }
+      .pill.ok { background: rgba(22,163,74,.16); }
+      .pill.human { background: rgba(234,88,12,.2); }
       [hidden] { display: none !important; }
     </style>
   </head>
@@ -34,12 +40,8 @@
     <h1><img src="icons/icon32.png" alt="" /> Sidelane</h1>
     <div id="status" class="status"></div>
 
-    <h2 data-i18n="controlHeading2"></h2>
-    <div id="controlState" class="status"></div>
-    <textarea id="note" rows="2" hidden></textarea>
-    <div class="row">
-      <button id="controlBtn" class="primary big"></button>
-    </div>
+    <h2 data-i18n="agentsHeading"></h2>
+    <div id="agents"></div>
     <div class="hint" id="shortcutHint"></div>
 
     <section id="handoffSection" hidden>
@@ -55,7 +57,6 @@
     <h2 data-i18n="controlHeading"></h2>
     <div class="row">
       <button id="pauseBtn"></button>
-      <button id="showBtn" data-i18n="showAgentWindow"></button>
     </div>
 
     <h2 data-i18n="pairingHeading"></h2>

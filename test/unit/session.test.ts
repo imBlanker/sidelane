@@ -61,6 +61,23 @@ describe('BrowserSession', () => {
     expect(bridge.calls.some((c) => c.method === 'confirm.request')).toBe(false);
   });
 
+  it('warns (does not pause) when another agent session works on the same site with the same login', async () => {
+    const bridge = new FakeBridge(
+      pageHandlers('加入购物车', () => ({
+        chromeFocused: false,
+        peers: [
+          { label: 'Codex, pid 9', hostname: 'cart.taobao.com' },
+          { label: 'Claude Code, pid 3', hostname: 'example.org' },
+        ],
+      })),
+    );
+    const s = new BrowserSession(bridge, mergePolicy({}), { sleep: fastSleep });
+    const r = await s.click('e42');
+    expect(r.text).toContain('Clicked');
+    expect(r.warnings.join('\n')).toMatch(/another agent session \(Codex, pid 9\) is working on taobao\.com/);
+    expect(r.warnings.join('\n')).not.toMatch(/Claude Code/);
+  });
+
   it('pauses while the user is on the same site, then proceeds when they leave', async () => {
     let n = 0;
     const bridge = new FakeBridge(

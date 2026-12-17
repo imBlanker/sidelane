@@ -18,23 +18,35 @@ Sidelane splits the problem at the right layer. **It isolates the view and the i
 - Credentials are never copied anywhere. Copied sessions break anyway (app-bound cookie encryption, device-bound sessions, refresh-token rotation, single-session sites), and they are a security liability.
 
 ```
- Agent (Claude Code, Codex, pi, ...)
-        │ MCP (stdio)
- ┌──────▼───────────┐   ws://127.0.0.1:47821  (Origin = extension + pairing token)
- │  sidelane server  │◄──────────────────────────────────┐
- └──────────────────┘                                     │
+ Agent A          Agent B          (Claude Code, Codex, pi, DeepSeek Harness ...)
+   │ MCP (stdio)    │ MCP (stdio)
+ sidelane          sidelane         one MCP server per agent session
+   │ local pipe     │
+ ┌─▼───────────────▼─┐   ws://127.0.0.1:47821  (Origin = extension + pairing token)
+ │ sidelane service   │◄─────────────────────────────────┐
+ │ (one per desktop)  │  + the native desktop helper     │
+ └────────────────────┘                                   │
                                          ┌────────────────┴───────────────┐
                                          │ Sidelane extension (your browser)│
-                                         │  • agent window only            │
+                                         │  • one agent window per session │
                                          │  • allowlisted CDP via          │
                                          │    chrome.debugger              │
                                          │  • confirmations, pause switch  │
                                          └────────────────────────────────┘
 ```
 
+### Several agents at once
+
+The MCP server of each agent session connects to one shared **Sidelane service** (one per user and desktop, started on first use outside the agent's terminal; it exits a minute after the last session). The service owns the extension's connection and the native desktop helper, so any number of agents can use the browser and the desktop at the same time:
+
+- **Each agent session gets its own agent window** (tab group "Sidelane · Claude Code", "Sidelane · Codex" ...), its own control domain, takeover switch, confirmations and handoff requests. The service puts the session's id on every request, so an agent cannot see or touch another agent's tabs, not even by naming them.
+- **Same site, same login.** All agents act in your browser profile, so two agents on one site share the login, the cart and the tokens. An agent acting on a site where another one acted in the last 15 s is told so (a warning, not a pause: two agents waiting for each other would deadlock).
+- **Session end.** When an agent session ends (exit, crash or kill), its window stops being controllable at once: the debugger detaches, its pending questions are withdrawn, and the window is closed if it holds only blank pages. Otherwise it stays open for you, its group marked "ended".
+- **Desktop windows** are leased to one session at a time (see Desktop apps).
+
 ## Control domain and one-click takeover
 
-Everything the agent's pages spawn is automatically put under agent control. The **control domain** is:
+Everything an agent's pages spawn is automatically put under that agent's control. Each agent session's **control domain** is:
 
 - the agent window;
 - every tab or popup window opened from it: `target=_blank` links and `window.open` popups such as OAuth or payment windows. Attribution uses the opener tab plus timing; `noopener` popups are attributed by timing.
@@ -45,7 +57,9 @@ Three rules keep the domain clean:
 - If a tab that the domain did **not** spawn lands in the agent window (for example, a link clicked in another app is routed to the "last active" window), it is evicted back to your window. The same happens to a tab you drag into the agent window.
 - Native file pickers opened by agent pages are intercepted, so no OS dialog pops up over your work. The agent is told, and it can ask you to take over.
 
-The **whole domain** switches between two states:
+A spawned tab is attributed to the domain of its opener tab, if that agent acted in the last 5 s. A `noopener` popup is attributed only if exactly one agent acted in the last 2 s; otherwise nobody gets it. A tab spawned from agent A that lands in agent B's window is moved to A's.
+
+Each agent's **whole domain** switches between two states:
 
 | | Agent in control | You in control |
 |---|---|---|
@@ -56,8 +70,8 @@ The **whole domain** switches between two states:
 
 There are three ways to switch:
 
-- the toolbar popup (**Take over** / **Hand back to agent**, with an optional note for the agent);
-- the keyboard shortcut **Alt+Shift+S** (can be made global in `chrome://extensions/shortcuts`);
+- the toolbar popup, which has one row per agent session (**Take over** / **Hand back to agent**, with an optional note for that agent);
+- the keyboard shortcut **Alt+Shift+S** (can be made global in `chrome://extensions/shortcuts`). It switches the agent window you are in, or else the agent that acted last;
 - the *Take over* button on a notification raised by `browser_request_handoff`, which the agent uses for captchas, uploads and the like.
 
 When you hand back, the agent receives your note and a list of what changed: tabs opened or closed, URL changes.
@@ -168,7 +182,9 @@ node dist/cli.js token      # prints port + pairing token (creates ~/.sidelane/c
 }
 ```
 
-The badge shows **ON** when the agent's server is running and connected.
+The badge shows **ON** when the Sidelane service is running and connected, or **ON2**, **ON3** ... when several agent sessions have a window open.
+
+**Updating from Sidelane 0.2:** the extension must be reloaded once (`chrome://extensions` → Sidelane → reload). Until then the badge shows **!**: the new service refuses the old extension (protocol 1), which would mix several agents' windows.
 
 ## Tools
 

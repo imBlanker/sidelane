@@ -1,11 +1,12 @@
 import { randomBytes } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { INSTRUCTIONS } from '../../src/mcp.js';
 import { signalDecision } from '../../src/native/linux.js';
 import type { ActivityReport, NativeHost, Renderable, WindowInfo } from '../../src/native/protocol.js';
-import { DesktopService, RemoteHost, serviceAddress } from '../../src/native/service.js';
+import { RemoteBridge, RemoteHost, ServiceClient, SidelaneService, serviceAddress, type ServiceOptions } from '../../src/native/service.js';
 
 class FakeHost implements NativeHost {
   readonly platform = 'fake';
@@ -57,24 +58,30 @@ class FakeHost implements NativeHost {
 const address = () =>
   process.platform === 'win32' ? `\\\\.\\pipe\\sidelane-test-${randomBytes(6).toString('hex')}` : `\0sidelane-test-${randomBytes(6).toString('hex')}`;
 
-const running: DesktopService[] = [];
-const clients: RemoteHost[] = [];
+const running: SidelaneService[] = [];
+const conns: ServiceClient[] = [];
 afterEach(async () => {
-  for (const c of clients.splice(0)) c.close();
+  for (const c of conns.splice(0)) c.close();
   for (const s of running.splice(0)) await s.stop().catch(() => {});
 });
 
-async function start(addr: string, host: FakeHost, opts: { idleExitMs?: number; onExit?: () => void } = {}) {
-  const s = new DesktopService({ address: addr, token: 'secret-token-123456', createHost: async () => host, preview: true, log: () => {}, ...opts });
+async function start(addr: string, host: FakeHost, opts: Partial<ServiceOptions> = {}) {
+  const s = new SidelaneService({ address: addr, token: 'secret-token-123456', createHost: async () => host, preview: true, log: () => {}, graceMs: 50, ...opts });
   await s.listen();
   running.push(s);
   return s;
 }
 
-async function client(addr: string, label: string, token = 'secret-token-123456') {
-  const c = await RemoteHost.connect({ address: addr, token, label, spawn: async () => {}, connectTimeoutMs: 2_000 });
-  clients.push(c);
+function session(addr: string, label: string, token = 'secret-token-123456', sessionId = `${label}-${randomBytes(4).toString('hex')}`) {
+  const c = new ServiceClient({ address: addr, token, sessionId, label, spawn: async () => {}, connectTimeoutMs: 2_000 });
+  conns.push(c);
   return c;
+}
+
+async function client(addr: string, label: string, token?: string) {
+  const c = session(addr, label, token);
+  const h = await RemoteHost.create(c);
+  return Object.assign(h, { close: () => c.close() });
 }
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -83,7 +90,7 @@ describe('shared desktop service', () => {
   it('refuses sessions without the token', async () => {
     const addr = address();
     await start(addr, new FakeHost());
-    await expect(client(addr, 'intruder', 'wrong-token-xxxxxxxx')).rejects.toThrow(/unauthorized/);
+    await expect(session(addr, 'intruder', 'wrong-token-xxxxxxxx').ensure()).rejects.toThrow(/unauthorized/);
   });
 
   it('gives a window to one agent session at a time', async () => {
@@ -107,7 +114,7 @@ describe('shared desktop service', () => {
     await b.lease('43', '粤聚英才'); // other windows stay free
   });
 
-  it('gives the windows of a session that went away back at once', async () => {
+  it('gives the windows of a session that went away back (after the short grace period)', async () => {
     const addr = address();
     const host = new FakeHost();
     await start(addr, host);
@@ -116,7 +123,7 @@ describe('shared desktop service', () => {
     await a.lease('42', '粤就业');
     await a.ensureRenderable!('42');
     a.close();
-    await wait(100);
+    await wait(300);
     expect(host.calls).toContain('release 42');
     await b.lease('42', '粤就业');
   });
@@ -182,5 +189,137 @@ describe('Linux consent notification', () => {
 describe('MCP instructions', () => {
   it('fit the 4096-character budget some clients cut descriptions and instructions to', () => {
     expect(INSTRUCTIONS.length).toBeLessThan(4000);
+  });
+});
+
+/** Stands in for the extension's connection: records requests, lets the test fire events. */
+class FakeExtBridge extends EventEmitter {
+  connected = true;
+  requests: Array<{ method: string; params: Record<string, unknown> }> = [];
+  async waitForConnection() {
+    return this.connected;
+  }
+  async request<T>(method: string, params?: unknown): Promise<T> {
+    this.requests.push({ method, params: params as Record<string, unknown> });
+    return { echo: params } as T;
+  }
+  fire(name: string, data: unknown) {
+    this.emit('event', name, data);
+  }
+}
+
+describe('shared service: the browser', () => {
+  it('names the session on every request; an agent cannot pick another domain', async () => {
+    const addr = address();
+    const ext = new FakeExtBridge();
+    await start(addr, new FakeHost(), { bridge: ext });
+    const a = session(addr, 'Claude Code', undefined, 'session-A');
+    const bridge = new RemoteBridge(a);
+    expect(await bridge.waitForConnection(2_000)).toBe(true);
+    const r = await bridge.request<{ echo: Record<string, unknown> }>('agent.tabs', { domain: 'session-B', x: 1 });
+    expect(r.echo).toEqual({ domain: 'session-A', label: 'Claude Code', x: 1 });
+    await expect(bridge.request('domain.retain', { domains: [] })).rejects.toThrow(/not allowed/);
+  });
+
+  it('delivers extension events only to their domain (global ones to everybody)', async () => {
+    const addr = address();
+    const ext = new FakeExtBridge();
+    await start(addr, new FakeHost(), { bridge: ext });
+    const got = { A: [] as string[], B: [] as string[] };
+    for (const id of ['A', 'B'] as const) {
+      const b = new RemoteBridge(session(addr, id, undefined, id));
+      b.on('event', (name: string) => got[id].push(name));
+      await b.waitForConnection(2_000);
+    }
+    ext.fire('confirm.result', { id: 'x', approved: true, domain: 'A' });
+    ext.fire('control.changed', { control: 'human', domain: 'B' });
+    ext.fire('user.revoked', {});
+    ext.fire('domain.adopted', { tabId: 1 }); // no domain: nobody
+    await wait(100);
+    expect(got.A).toEqual(['confirm.result', 'user.revoked']);
+    expect(got.B).toEqual(['control.changed', 'user.revoked']);
+  });
+
+  it('releases the domain of a session that went away; a reconnecting session keeps it', async () => {
+    const addr = address();
+    const ext = new FakeExtBridge();
+    await start(addr, new FakeHost(), { bridge: ext });
+    const a1 = session(addr, 'A', undefined, 'same-session');
+    await a1.ensure();
+    const a2 = session(addr, 'A', undefined, 'same-session'); // e.g. after a hiccup: replaces a1
+    await a2.ensure();
+    await wait(100);
+    expect(ext.requests.filter((r) => r.method === 'domain.release')).toHaveLength(0);
+    a2.close();
+    await wait(150);
+    expect(ext.requests.filter((r) => r.method === 'domain.release').map((r) => r.params.domain)).toEqual(['same-session']);
+  });
+
+  it('after the extension (re)connects, keeps only the domains of live sessions', async () => {
+    const addr = address();
+    const ext = new FakeExtBridge();
+    await start(addr, new FakeHost(), { bridge: ext, retainDelayMs: 50 });
+    await session(addr, 'A', undefined, 'live-1').ensure();
+    ext.emit('connected');
+    await wait(200);
+    expect(ext.requests.find((r) => r.method === 'domain.retain')?.params).toEqual({ domains: ['live-1'] });
+  });
+
+  it('says why the browser is unavailable', async () => {
+    const addr = address();
+    const ext = Object.assign(new FakeExtBridge(), { connected: false, listenError: 'listen EADDRINUSE 127.0.0.1:47821' });
+    await start(addr, new FakeHost(), { bridge: ext });
+    const b = new RemoteBridge(session(addr, 'A'));
+    expect(await b.waitForConnection(300)).toBe(false);
+    await expect(b.request('agent.tabs')).rejects.toThrow(/could not listen on its port.*EADDRINUSE/);
+  });
+});
+
+describe('shared service: a short interruption costs nothing', () => {
+  it('a session that reconnects within the grace period keeps its windows and its browser domain', async () => {
+    const addr = address();
+    const host = new FakeHost();
+    const ext = new FakeExtBridge();
+    await start(addr, host, { bridge: ext, graceMs: 500 });
+    const first = session(addr, 'A', undefined, 'session-X');
+    const h1 = await RemoteHost.create(first);
+    await h1.lease('42', '粤就业');
+    first.close();
+    await wait(100);
+    const other = await client(addr, 'B');
+    expect((await other.windows()).find((w) => w.id === '42')?.heldBy).toBe('A'); // still held meanwhile
+    const again = session(addr, 'A', undefined, 'session-X');
+    const h2 = await RemoteHost.create(again);
+    await h2.snapshot('42', 10); // the lease moved to the new connection
+    await wait(600);
+    expect(host.calls).not.toContain('release 42');
+    expect(ext.requests.some((r) => r.method === 'domain.release')).toBe(false);
+  });
+
+  it('after the grace period, the windows are given back and the domain released', async () => {
+    const addr = address();
+    const host = new FakeHost();
+    const ext = new FakeExtBridge();
+    await start(addr, host, { bridge: ext, graceMs: 100 });
+    const c = session(addr, 'A', undefined, 'session-Y');
+    const h = await RemoteHost.create(c);
+    await h.lease('42', '粤就业');
+    await h.ensureRenderable!('42');
+    c.close();
+    await wait(50);
+    expect(host.calls).not.toContain('release 42');
+    await wait(200);
+    expect(host.calls).toContain('release 42');
+    expect(ext.requests.find((r) => r.method === 'domain.release')?.params.domain).toBe('session-Y');
+  });
+
+  it('a request sent while the hello is still pending waits for it (never mistaken for a bad hello)', async () => {
+    const addr = address();
+    await start(addr, new FakeHost(), { bridge: new FakeExtBridge() });
+    const c = session(addr, 'A');
+    const bridge = new RemoteBridge(c);
+    const [a, b] = await Promise.all([bridge.request('agent.tabs'), RemoteHost.create(c).then((h) => h.windows())]);
+    expect(a).toBeTruthy();
+    expect(b).toHaveLength(2);
   });
 });

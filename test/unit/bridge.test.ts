@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { Bridge } from '../../src/bridge.js';
-import { WS_PATH } from '../../src/protocol.js';
+import { PROTOCOL_VERSION, WS_PATH } from '../../src/protocol.js';
 
 const TOKEN = 'test-token-0123456789abcdef';
 const ORIGIN = 'chrome-extension://abcdefghijklmnopabcdefghijklmnop';
@@ -45,6 +45,14 @@ describe('Bridge', () => {
     expect(bridge.connected).toBe(false);
   });
 
+  it('refuses an extension that does not speak the domain protocol (it would mix agents)', async () => {
+    const ws = await connect(bridge.port);
+    const code = closed(ws);
+    ws.send(JSON.stringify({ type: 'hello', token: TOKEN, protocol: 1 }));
+    expect(await code).toBe(4003);
+    expect(bridge.connected).toBe(false);
+  });
+
   it('closes connections that never say hello', async () => {
     const ws = await connect(bridge.port);
     expect(await closed(ws)).toBe(4000);
@@ -53,7 +61,7 @@ describe('Bridge', () => {
   it('authenticates and relays requests, responses and events', async () => {
     const ws = await connect(bridge.port);
     const welcome = nextMessage(ws);
-    ws.send(JSON.stringify({ type: 'hello', token: TOKEN, extVersion: '9.9.9' }));
+    ws.send(JSON.stringify({ type: 'hello', token: TOKEN, extVersion: '9.9.9', protocol: PROTOCOL_VERSION }));
     expect((await welcome).type).toBe('welcome');
     expect(await bridge.waitForConnection(1000)).toBe(true);
     expect(bridge.clientInfo?.extVersion).toBe('9.9.9');
@@ -80,7 +88,7 @@ describe('Bridge', () => {
 
   it('times out requests and fails them on disconnect', async () => {
     const ws = await connect(bridge.port);
-    ws.send(JSON.stringify({ type: 'hello', token: TOKEN }));
+    ws.send(JSON.stringify({ type: 'hello', token: TOKEN, protocol: PROTOCOL_VERSION }));
     await bridge.waitForConnection(1000);
     await expect(bridge.request('silent', {}, 100)).rejects.toThrow(/Timed out/);
     const pending = bridge.request('silent', {}, 5000);
@@ -90,11 +98,11 @@ describe('Bridge', () => {
 
   it('newest authenticated connection wins', async () => {
     const a = await connect(bridge.port);
-    a.send(JSON.stringify({ type: 'hello', token: TOKEN }));
+    a.send(JSON.stringify({ type: 'hello', token: TOKEN, protocol: PROTOCOL_VERSION }));
     await bridge.waitForConnection(1000);
     const aClosed = closed(a);
     const b = await connect(bridge.port);
-    b.send(JSON.stringify({ type: 'hello', token: TOKEN }));
+    b.send(JSON.stringify({ type: 'hello', token: TOKEN, protocol: PROTOCOL_VERSION }));
     expect(await aClosed).toBe(4002);
     expect(bridge.connected).toBe(true);
     b.close();

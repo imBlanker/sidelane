@@ -7,9 +7,14 @@
  * extension answers with `res`; the extension may push `evt` at any time.
  *
  * Keep in sync with extension/background.js.
+ *
+ * Protocol 2: several agent sessions share one extension. Every agent request carries `domain` (the
+ * agent session's id, injected by the shared service, never chosen by the agent) and `label` (shown to
+ * the user); the extension keeps one control domain per session (its own agent window, popups,
+ * takeover state, confirmations), and every domain event carries `domain`.
  */
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 export const DEFAULT_PORT = 47821;
 export const WS_PATH = '/sidelane';
 
@@ -33,6 +38,8 @@ export interface UserFocus {
   isAgentWindow?: boolean;
   /** Hostname of the active tab in the focused window (only the hostname is shared). */
   hostname?: string | null;
+  /** Other agent sessions that acted in the last seconds, and on which site (they share the user's logins). */
+  peers?: Array<{ label: string; hostname: string | null }>;
 }
 
 /** Who drives the control domain right now. */
@@ -60,6 +67,8 @@ export interface ExtStatus {
   control?: ControlState;
   agentWindowId: number | null;
   popupWindowIds?: number[];
+  /** Number of agent sessions with an agent window. */
+  domains?: number;
 }
 
 /** Event `control.changed`: the user took over or handed back (the whole domain at once). */
