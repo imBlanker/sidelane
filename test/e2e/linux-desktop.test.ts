@@ -102,18 +102,20 @@ describe.skipIf(!inLab)('Linux desktop layer in the lab (AT-SPI, KWin Wayland)',
     const wins = await host.windows('LAB d=');
     await desktop.bind(wins[0].title);
     let snap = await desktop.snapshot();
-    expect(await desktop.pick(ref(snap, /text "2007" \[ref=(w\d+)\]/))).toMatch(/Focus untouched/);
+    expect(await desktop.pick(ref(snap, /text "2007"[^\n]*\[ref=(w\d+)\]/))).toMatch(/Focus untouched/);
     await new Promise((r) => setTimeout(r, 400));
     snap = await desktop.snapshot();
     expect(snap).toMatch(/pv=2007/);
-    expect(await desktop.scroll({ ref: ref(snap, /text "deep marker" \[ref=(w\d+)\]/), align: 'top' })).toMatch(/Focus untouched/);
+    expect(await desktop.scroll({ ref: ref(snap, /text "deep marker"[^\n]*\[ref=(w\d+)\]/), align: 'top' })).toMatch(/Focus untouched/);
     await new Promise((r) => setTimeout(r, 400));
     snap = await desktop.snapshot();
     const sy = Number(/sy=(\d+)/.exec(snap)![1]);
     expect(sy).toBeGreaterThan(1500);
     await desktop.scroll({ direction: 'up', pages: 1 });
     await new Promise((r) => setTimeout(r, 400));
-    expect(Number(/sy=(\d+)/.exec(await desktop.snapshot())![1])).toBeLessThan(sy);
+    snap = await desktop.snapshot();
+    expect(Number(/sy=(\d+)/.exec(snap)![1])).toBeLessThan(sy);
+    await desktop.scroll({ ref: ref(snap, /button "real button"[^\n]*\[ref=(w\d+)\]/), align: 'top' }); // leave the page as found
     expect(await userActive()).toBe(true);
   });
 
@@ -129,7 +131,7 @@ describe.skipIf(!inLab)('Linux desktop layer in the lab (AT-SPI, KWin Wayland)',
     expect(await desktop.type(ref(g, /textbox[^\n]*\[ref=(w\d+)\]/), 'minimized ok')).toMatch(/Focus untouched/);
     expect(await desktop.click(ref(g, /button "press me" \[ref=(w\d+)\]/))).toMatch(/Focus untouched/);
     const c = await desktop.snapshot({ window: 'B' });
-    expect(await desktop.click(ref(c, /button "real button" \[ref=(w\d+)\]/))).toMatch(/Focus untouched/);
+    expect(await desktop.click(ref(c, /button "real button"[^\n]*\[ref=(w\d+)\]/))).toMatch(/Focus untouched/);
     await new Promise((r) => setTimeout(r, 400));
     expect((await host.windows('GTKLAB'))[0].title).toMatch(/clicks=2 value=minimized ok/);
     expect((await host.windows('LAB d='))[0].title).toMatch(/ b=2 /);
