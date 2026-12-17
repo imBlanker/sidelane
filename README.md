@@ -86,7 +86,7 @@ No OS lets a browser extension follow such launches: the new process is started 
 
 ## Desktop apps (experimental)
 
-The `desktop_*` tools drive bound native windows in the background: they read them, tap elements and set text through **accessibility actions**. They never take focus, never move the mouse, never type through the keyboard queue and never touch the clipboard. The core is platform-neutral (`src/native/protocol.ts`); a *host* talks to the OS:
+The `desktop_*` tools drive bound native windows in the background: they read them, tap elements and set text through **accessibility actions** by default. The optional Linux transport below addresses events to one window. Neither path uses the global keyboard queue, moves the pointer or touches the clipboard. The core is platform-neutral (`src/native/protocol.ts`); a *host* talks to the OS:
 
 | OS | Host | Status |
 |---|---|---|
@@ -106,7 +106,18 @@ Run the Linux lab: `native/linux/lab/focus_lab.sh` (probes) and `native/linux/la
 
 **Input-method lab (not a desktop tool).** On KDE/Xwayland, a window can keep focus but lose a half-typed Chinese word. Run `bash native/linux/lab/ime_lab.sh baseline`, then `shared` and `isolated` instead of `baseline`. Each run uses a private KWin, D-Bus, Fcitx5/Rime and two disposable Chromium profiles. The foreground types `ni`, pauses while the background types, then completes `hao`. With shared Fcitx the test reproduced `ni好` instead of `你好` (nonzero exit); with a separate GTK input context the foreground kept `你好` and the background got `sidelane测试`. This experiment needs Xwayland, python-xlib, Fcitx5 with its GTK module, and Rime with Pinyin. It does not enable typing in arbitrary Electron apps or change your IME.
 
-**Linux QQ 3.2.36 (one-off Xwayland test, not `desktop_type`).** With accessibility enabled and QQ launched with `GTK_IM_MODULE=gtk-im-context-simple`, a probe typed mixed English and Chinese into the background editor and pressed Send via AT-SPI. The draft was verified in the editor’s text child before sending. One outgoing message appeared, with no observed desktop focus change. The foreground used a US keyboard; only the lab above tested ongoing Pinyin composition. This launch mode can disable normal Fcitx input in QQ until a regular restart. Do not set it globally.
+**Opt-in Xwayland typing (experimental).** When a Chromium/Electron editor has no AT-SPI write interface, `desktop_type` can use window-local events. This is off by default. Install python-xlib in the helper's Python environment. Fully quit the target, then **the user**, not the agent, launches it from the same graphical session as Sidelane:
+
+```sh
+sidelane xwayland linuxqq --force-renderer-accessibility
+# From a built checkout: node dist/cli.js xwayland linuxqq --force-renderer-accessibility
+```
+
+- This runs the app normally with its own data, but sets `GTK_IM_MODULE=gtk-im-context-simple` for that launch. Keep the launcher open. Only its direct child is eligible; attaching to an existing app, native Wayland, daemonizing launchers and unverifiable sandboxed PIDs are not supported. This does not grant desktop consent.
+- Requires GTK 3, Xwayland with X-Resource PID support, one unambiguous visible target window and a known foreground app. Select an empty plain editor in the app and switch to another app without minimizing the target. The editor must retain internal focus. Only 1–64 printable characters on one line; no leading, trailing or consecutive spaces. No replacing drafts, passwords, Enter or automatic Send.
+- Each character is checked against the editor. On interruption, a partial draft can remain: inspect it manually, never retry blindly. After success, take a new snapshot before any further action. Run `npm run build`, then `bash native/linux/lab/ime_lab.sh backend` to exercise the actual launcher and typing path; `takeover` tests switching windows mid-write (needs xmessage).
+
+**Linux QQ 3.2.36 (earlier standalone probe, not a test of the integrated launcher).** With accessibility enabled and QQ launched with `GTK_IM_MODULE=gtk-im-context-simple`, a probe typed mixed English and Chinese into the background editor and pressed Send via AT-SPI. The draft was verified in the editor’s text child before sending. One outgoing message appeared, with no observed desktop focus change. The foreground used a US keyboard; only the lab above tested ongoing Pinyin composition. This launch mode can disable normal Fcitx input in QQ until a regular restart. Do not set it globally.
 
 Linux notes:
 

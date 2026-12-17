@@ -63,6 +63,7 @@ export class DesktopSession {
   private readonly bound = new Map<string, Bound>(); // windowId -> Bound
   private current: string | null = null;
   private refs = new Map<string, RefEntry>();
+  private readonly writing = new Set<string>();
   private refSeq = 0;
   private tripped: string | null = null;
   private readonly conflictWaitMs: number;
@@ -416,6 +417,7 @@ export class DesktopSession {
     if (!entry) throw new DesktopError(`Unknown ref ${JSON.stringify(ref)}. Take a desktop_snapshot first (refs change with every snapshot).`);
     const b = this.bound.get(entry.windowId);
     if (!b) throw new DesktopError(`Ref ${ref} belongs to a window that is no longer bound.`);
+    if (this.writing.has(entry.windowId)) throw new DesktopError('Typing in progress. Wait for verification and take a fresh snapshot.');
     if (this.tripped) throw new DesktopError(`Stopped for safety: ${this.tripped} Re-bind with desktop_bind after telling the user.`);
     return { entry, b };
   }
@@ -475,7 +477,9 @@ export class DesktopSession {
     const wait = await this.waitForUser(b);
     await this.checkActivity(b, true);
     const notes = await this.keepRendering(b);
-    const r = await (await this.host()).click(b.info.id, t.path, { role: t.role, name: t.name }).catch(stale);
+    const host = await this.host();
+    this.target(ref); // A concurrent write may have started or invalidated this ref while waiting.
+    const r = await host.click(b.info.id, t.path, { role: t.role, name: t.name }).catch(stale);
     const ok = await this.checkGuard(r.guard);
     await this.sleep(600); // let the app react before the agent looks again
     return [...wait, ...notes, ...(finalNote ? [finalNote] : []), `Tapped ${truncate(t.label || ref, 60)} in ${b.slot}${opts.reason ? ` (${opts.reason})` : ''}. ${ok}`, 'Take a new desktop_snapshot to see the result.'].join('\n');
@@ -486,16 +490,41 @@ export class DesktopSession {
     if (!t.editable) throw new DesktopError(`${ref} is not a text field.`);
     if (t.readonly) throw new DesktopError(`${ref} is read-only (a picker field): tap the 选择 / picker next to it instead.`);
     if (t.protectedText) throw new DesktopError(`${ref} is a password field: ask the user to enter it.`);
+    this.writing.add(t.windowId);
+    try {
+      return await this.typeField(ref, text, t, b);
+    } finally {
+      this.writing.delete(t.windowId);
+    }
+  }
+
+  private async typeField(ref: string, text: string, t: RefEntry, b: Bound): Promise<string> {
     await this.checkStillAllowed(b);
     await this.verifyIdentity(b);
     const wait = await this.waitForUser(b);
     await this.checkActivity(b, true);
     const notes = await this.keepRendering(b);
     const host = await this.host();
-    const r = await host.setValue(b.info.id, t.path, text, { role: t.role }).catch(stale);
+    if (this.refs.get(ref.trim()) !== t) throw new DesktopError('The snapshot changed. Take a new desktop_snapshot.');
+    const expect = t.objectId ? { role: t.role, name: t.name, objectId: t.objectId } : { role: t.role };
+    const r = await host.setValue(b.info.id, t.path, text, expect).catch(async (e: Error) => {
+      if (e.message.includes('XWAYLAND_STOP:') || (t.objectId && /timed out|helper exited/.test(e.message))) {
+        this.tripped = e.message;
+        await this.unbindAll().catch(() => {});
+        throw new DesktopError('Stopped: ' + e.message + ' Ask the user before re-binding.');
+      }
+      return stale(e);
+    });
     const ok = await this.checkGuard(r.guard);
     await this.sleep(500);
-    const readBack = await host.readValue(b.info.id, t.path).catch(() => '');
+    const readBack = await host.readValue(b.info.id, t.path).catch(() => undefined);
+    if (r.inputBackend === 'xwayland') {
+      // Discard send/save refs, including any snapshot taken while the edit was in flight.
+      for (const [key, entry] of this.refs) if (entry.windowId === b.info.id) this.refs.delete(key);
+      if (readBack !== text) throw new DesktopError('Xwayland readback failed. Inspect the draft; do not retry or submit.');
+      return [...wait, ...notes, `Typed via Xwayland in ${b.slot}. ${ok}`,
+        'The field now reads back the new value. Take a new desktop_snapshot before any further action.'].join('\n');
+    }
     const verified =
       readBack === text
         ? 'The field now reads back the new value.'

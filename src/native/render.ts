@@ -7,6 +7,7 @@ import { WINDOW_CONTROL_NAMES, type NativeNodeWithStates, type NodeRole } from '
 
 export interface RefTarget {
   path: string;
+  objectId?: string;
   role: NodeRole;
   name: string;
   /** Label shown to the agent (also used by the reserved-action check). */
@@ -69,7 +70,7 @@ export function renderNative(
     if (st.selected) flags.push('selected');
     const add = (kind: string, label: string, target: Pick<RefTarget, 'editable' | 'protectedText' | 'readonly'>, extra = '') => {
       const ref = `w${++n}`;
-      refs.set(ref, { path: node.ref, role: node.role, name: node.name, label, ...target });
+      refs.set(ref, { path: node.ref, objectId: node.objectId, role: node.role, name: node.name, label, ...target });
       const f = [...flags, `ref=${ref}`].map((x) => ` [${x}]`).join('');
       lines.push(`${indent}- ${kind}${label ? ' ' + q(label) : ''}${extra}${f}`);
     };

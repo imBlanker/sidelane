@@ -6,6 +6,7 @@
 Drives accessible applications in the background through AT-SPI *actions* (Action.do_action,
 EditableText.set_text_contents, Value.set_current_value). These are delivered over D-Bus to the
 application and do not synthesize input, so the user's pointer and keyboard are untouched.
+Only explicitly launched Xwayland processes may use the separate window-local text transport.
 Whether a given toolkit activates its window in response is measured by native/linux/lab.
 
 Protocol: one JSON object per line on stdin -> one JSON object per line on stdout (see
@@ -18,6 +19,7 @@ import sys
 import time
 
 import gi
+import sidelane_xwayland as xw
 
 gi.require_version("Atspi", "2.0")
 from gi.repository import Atspi  # noqa: E402
@@ -117,9 +119,46 @@ def text_of(acc):
     return (safe(lambda: Atspi.Text.get_text(t, 0, n), "") or "").replace(EMBEDDED, " ").strip()
 
 
+def editor_text(acc, depth=0):
+    """Exact plain text, including spaces. Chromium may expose a single embedded paragraph.
+
+    Never treat an unreadable subtree, a second paragraph or an attachment as an empty draft.
+    """
+    if depth > 4 or acc.get_role() == R.PASSWORD_TEXT:
+        raise xw.Refused('unsupported or protected editor')
+    t = acc.get_text_iface()
+    if t is None:
+        raise xw.Refused('editor has no readable text')
+    length = Atspi.Text.get_character_count(t)
+    if length < 0 or length > 4096:
+        raise xw.Refused('cannot verify editor length')
+    raw = Atspi.Text.get_text(t, 0, length)
+    if raw is None or len(raw) != length:
+        raise xw.ReadPending('incomplete editor text')
+    count = acc.get_child_count()
+    if count == 0:
+        # A contenteditable with only a trailing layout break is visually empty.
+        if raw == '\n' and 'ProseMirror-trailingBreak' in acc.get_attributes().get('class', '').split():
+            return ''
+        if EMBEDDED in raw:
+            raise xw.Refused('unresolved embedded object')
+        return raw
+    if count != 1:
+        raise xw.Refused('not a single plain text editor')
+    child = acc.get_child_at_index(0)
+    if child.get_role() not in (R.PARAGRAPH, R.STATIC, R.TEXT, R.SECTION):
+        raise xw.Refused('non-text editor content')
+    nested = editor_text(child, depth + 1)
+    if raw != nested and raw != EMBEDDED and not (raw == '\n' and not nested):
+        raise xw.ReadPending('ambiguous editor contents')
+    return nested
+
+
 def value_of(acc, role):
     if role in (R.ENTRY, R.PASSWORD_TEXT, R.SPIN_BUTTON, R.COMBO_BOX) or states_of(acc)(S.EDITABLE):
         txt = text_of(acc)
+        if role != R.PASSWORD_TEXT and states_of(acc)(S.EDITABLE) and not txt:
+            txt = safe(lambda: editor_text(acc), txt)
         if txt or role != R.SPIN_BUTTON:
             return txt
     v = safe(acc.get_value_iface)
@@ -148,6 +187,7 @@ def normalize(acc, path, depth):
             kind, name = "text", own
     return {
         "ref": path, "depth": depth, "role": kind, "name": name,
+        **({"objectId": acc.path} if editable and getattr(acc, 'path', None) else {}),
         "value": value_of(acc, role) if kind in ("textbox", "combobox", "slider") else "",
         "states": {
             "invisible": not has(S.VISIBLE),
@@ -180,6 +220,8 @@ def resolve(win, path, expect):
                 raise RuntimeError("STALE: the element is gone (the window changed). Take a new snapshot.")
             acc = acc.get_child_at_index(i)
     if expect:
+        if expect.get('objectId') and getattr(acc, 'path', None) != expect['objectId']:
+            raise RuntimeError('STALE: the editor was replaced. Take a new snapshot.')
         node = normalize(acc, path, 0)
         if expect.get("role") and node["role"] != expect["role"]:
             raise RuntimeError("STALE: the element at this ref changed (role). Take a new snapshot.")
@@ -207,15 +249,22 @@ def guarded(wid, act):
     before = active_window_id()
     idle0 = idle_ms()
     t0 = time.monotonic()
-    act()
+    backend = act()
     time.sleep(0.25)
     after = active_window_id()
     idle1 = idle_ms()
     elapsed = (time.monotonic() - t0) * 1000
     user_input = idle0 is not None and idle1 is not None and idle1 < elapsed + 50 and idle1 < idle0
     activated = after == wid and before != wid and not user_input
-    return {"guard": {"targetActivated": activated, "userInputDuring": user_input, "restored": False,
-                      "detail": "Wayland does not let clients give focus back" if activated else None}}
+    result: dict = {"guard": {
+        "targetActivated": activated, "userInputDuring": user_input, "restored": False,
+        "detail": "Wayland does not let clients give focus back" if activated else None,
+    }}
+    if backend == 'xwayland':
+        if before != after or not after:
+            raise RuntimeError('XWAYLAND_STOP: foreground changed. Inspect the draft.')
+        result['inputBackend'] = backend
+    return result
 
 
 def do_click(acc):
@@ -236,17 +285,64 @@ def do_click(acc):
     raise RuntimeError("this element (and its ancestors) offers no accessible action")
 
 
-def do_set_value(acc, value):
-    e = safe(acc.get_editable_text_iface)
-    if e is not None and Atspi.EditableText.set_text_contents(e, value):
+def xwayland_value(win, req):
+    pid = win.get_process_id()
+    if not xw.registered(pid):
+        raise RuntimeError('this app does not allow setting text through accessibility. Use browser_* for web '
+                           'pages or ask the user to type. Experimental Xwayland typing requires the user to '
+                           'launch the app with sidelane xwayland from their desktop.')
+    expect = req.get('expect') or {}
+    if (win.get_toolkit_name() != 'Chromium' or expect.get('role') != 'textbox'
+            or 'name' not in expect or not expect.get('objectId')):
+        raise xw.Refused('only snapshotted Chromium/Electron textboxes are supported')
+    size = tuple(require_extents(win)[2:])
+    windows = [candidate for candidate, _, owner, frame in top_windows() if owner == pid
+               and tuple(require_extents(frame)[2:]) == size]
+    if windows != [req['windowId']] or min(size) <= 0:
+        raise xw.Refused('ambiguous accessibility window')
+    foreground = active_window_id()
+    if not foreground or foreground.startswith(f'{pid}:') or states_of(win)(S.ICONIFIED):
+        raise xw.Refused('need a visible background window and a known foreground app')
+
+    front = find_window(foreground)
+
+    def read_editor():
+        front.clear_cache()
+        if not states_of(front)(S.ACTIVE):
+            raise xw.Refused('the foreground application changed')
+        live = resolve(win, req['ref'], None)
+        live.clear_cache()
+        has = states_of(live)
+        if (live.path != expect['objectId'] or live.get_name() != expect['name'] or live.get_process_id() != pid
+                or live.get_role() in DOCUMENT_ROLES | {R.PASSWORD_TEXT, R.SPIN_BUTTON}
+                or not all(has(s) for s in (S.EDITABLE, S.FOCUSABLE, S.FOCUSED, S.ENABLED, S.SHOWING, S.VISIBLE))
+                or has(S.READ_ONLY) or has(S.DEFUNCT) or live.get_attributes().get('type') == 'password'):
+            raise xw.Refused('need the same visible, editable, internally focused non-password textbox')
+        return editor_text(live)
+
+    xw.type_empty(pid, size, req['value'], read_editor)
+    if active_window_id() != foreground:
+        raise RuntimeError('XWAYLAND_STOP: foreground changed. Check the draft before continuing.')
+
+
+def do_set_value(win, acc, req):
+    value = req['value']
+    if acc.get_role() == R.PASSWORD_TEXT or states_of(acc)(S.READ_ONLY):
+        raise RuntimeError('refused protected or read-only field')
+    e = acc.get_editable_text_iface()
+    if e is not None:
+        if not Atspi.EditableText.set_text_contents(e, value):
+            raise RuntimeError('the app refused the accessibility edit')
         return
-    v = safe(acc.get_value_iface)
+    v = acc.get_value_iface()
     if v is not None:
         Atspi.Value.set_current_value(v, float(value))
         return
-    raise RuntimeError(
-        "this app does not allow setting text through accessibility (Chromium/Electron apps on Linux expose no "
-        "EditableText). Web pages: use the browser_* tools. Otherwise ask the user to type it.")
+    # Missing capability only. Never retry a rejected or partially successful native write.
+    if 'EditableText' in acc.get_interfaces():
+        raise RuntimeError('accessibility editor unavailable')
+    xwayland_value(win, req)
+    return 'xwayland'
 
 
 # ------------------------------------------------------------------------------------- scrolling
@@ -432,7 +528,7 @@ def handle(req):
     if cmd == "setValue":
         win = find_window(req["windowId"])
         acc = resolve(win, req["ref"], req.get("expect"))
-        return guarded(req["windowId"], lambda: do_set_value(acc, req["value"]))
+        return guarded(req["windowId"], lambda: do_set_value(win, acc, req))
     if cmd == "scroll":
         win = find_window(req["windowId"])
         detail = {}
@@ -445,6 +541,8 @@ def handle(req):
         return result
     if cmd == "readValue":
         acc = resolve(find_window(req["windowId"]), req["ref"], None)
+        if xw.registered(acc.get_process_id()) and acc.get_toolkit_name() == 'Chromium':
+            return editor_text(acc)
         return value_of(acc, safe(acc.get_role, R.UNKNOWN))
     if cmd == "diagnose":
         return diagnose()

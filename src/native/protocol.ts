@@ -42,6 +42,8 @@ export interface NodeStates {
 export interface NativeNode {
   /** Child-index path from the window root, e.g. "0.0.3.1". Opaque to the core. */
   ref: string;
+  /** Optional stable identity; a different widget can occupy the same child-index path. */
+  objectId?: string;
   depth: number;
   role: NodeRole;
   /** Accessible name, or the visible text for text nodes. */
@@ -140,6 +142,7 @@ export interface FocusState {
 export interface Expect {
   role: NodeRole;
   name?: string;
+  objectId?: string;
 }
 
 export interface NativeHost {
@@ -151,7 +154,7 @@ export interface NativeHost {
   /** Activate the element without activating its window. */
   click(windowId: string, ref: string, expect: Expect): Promise<{ guard: Guard }>;
   /** Replace the text of a field without activating its window. */
-  setValue(windowId: string, ref: string, value: string, expect: Expect): Promise<{ guard: Guard }>;
+  setValue(windowId: string, ref: string, value: string, expect: Expect): Promise<{ guard: Guard; inputBackend?: 'xwayland' }>;
   readValue(windowId: string, ref: string): Promise<string>;
   /**
    * Scroll in the background through accessibility (never a real wheel: a wheel needs the window under the

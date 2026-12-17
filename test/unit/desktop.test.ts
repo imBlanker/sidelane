@@ -238,6 +238,45 @@ describe('DesktopSession', () => {
     expect(host.calls.find((c) => c.cmd === 'setValue')!.args).toEqual(['42', '1.1.3', 'AI智能体开发工程师', { role: 'textbox' }]);
   });
 
+  it('does not report a failed read as successful verification of empty input', async () => {
+    const { d, host } = setup();
+    await d.bind('粤就业');
+    host.readValue = async () => { throw new Error('not readable'); };
+    const ref = refOf(await d.snapshot(), /textbox "职位名称"[^\n]*\[ref=(w\d+)\]/);
+    expect(await d.type(ref, '')).not.toMatch(/reads back the new value/);
+  });
+
+  it('blocks a concurrent Save while a write is awaiting verification', async () => {
+    const { d, host } = setup();
+    await d.bind('粤就业');
+    const snap = await d.snapshot();
+    const writing = d.type(refOf(snap, /textbox "职位名称"[^\n]*\[ref=(w\d+)\]/), '测试');
+    await expect(d.click(refOf(snap, /text "保存" \[ref=(w\d+)\]/))).rejects.toThrow(/Typing in progress/);
+    await writing;
+    expect(host.calls.some(c => c.cmd === 'click')).toBe(false);
+  });
+
+  it('stops and drops leases on partial Xwayland typing instead of using an old Send ref', async () => {
+    const { d, host } = setup();
+    await d.bind('粤就业');
+    const snap = await d.snapshot();
+    host.setValue = async () => { throw new Error('XWAYLAND_STOP: user took focus'); };
+    await expect(d.type(refOf(snap, /textbox "职位名称"[^\n]*\[ref=(w\d+)\]/), '测试')).rejects.toThrow(/Stopped/);
+    expect(host.leases.size).toBe(0);
+    await expect(d.click(refOf(snap, /text "保存" \[ref=(w\d+)\]/))).rejects.toThrow(/Unknown ref/);
+    expect(host.calls.some(c => c.cmd === 'click')).toBe(false);
+  });
+
+  it('fails on a delayed Xwayland readback mismatch and invalidates old refs', async () => {
+    const { d, host } = setup();
+    await d.bind('粤就业');
+    const snap = await d.snapshot();
+    const set = host.setValue.bind(host);
+    host.setValue = async (...args) => ({ ...await set(...args), inputBackend: 'xwayland' });
+    await expect(d.type(refOf(snap, /textbox "职位名称"[^\n]*\[ref=(w\d+)\]/), '测试')).rejects.toThrow(/readback failed/);
+    await expect(d.click(refOf(snap, /text "保存" \[ref=(w\d+)\]/))).rejects.toThrow(/Unknown ref/);
+  });
+
   it('asks before a final submission; refuses read-only pickers, password fields, text-field taps and window controls', async () => {
     const { host, d } = setup();
     await d.bind('粤就业');

@@ -8,7 +8,7 @@ import subprocess
 import time
 from contextlib import ExitStack
 
-from Xlib import X, XK, display, protocol
+from Xlib import X, XK, display, error, protocol
 
 
 def wait_for(description, probe):
@@ -34,8 +34,12 @@ def launch(stack, d, name, module):
         log = stack.enter_context(open(f'{name}.log', 'w'))
     except OSError as exc:
         raise RuntimeError(f'cannot open the {name} browser log in the lab directory') from exc
+    backend = os.environ['IME_CASE'] in ('backend', 'takeover')
+    wrapped = backend and name == 'target'
+    launcher = ['node', str(Path(__file__).resolve().parents[3] / 'dist/cli.js'), 'xwayland'] if wrapped else []
     proc = stack.enter_context(subprocess.Popen([
-        'chromium', '--ozone-platform=x11', '--disable-gpu', '--disable-background-networking',
+        *launcher, 'chromium', '--ozone-platform=x11', '--disable-gpu', '--disable-background-networking',
+        *(['--force-renderer-accessibility'] if backend else []),
         '--no-first-run', '--no-default-browser-check', '--password-store=basic',
         '--user-data-dir=' + str(Path.cwd() / name), f'--app={page}?{name}',
     ], env=dict(os.environ, GTK_IM_MODULE=module), stdout=log, stderr=log))
@@ -45,9 +49,14 @@ def launch(stack, d, name, module):
         if proc.poll() is not None:
             raise RuntimeError(f'{name}: Chromium exited during startup')
         for w in d.screen().root.query_tree().children:
-            pid = w.get_full_property(d.intern_atom('_NET_WM_PID'), X.AnyPropertyType)
-            if pid and pid.value[0] == proc.pid and state(d, w).get('name') == name and d.get_input_focus().focus == w:
-                return w
+            try:
+                pid = w.get_full_property(d.intern_atom('_NET_WM_PID'), X.AnyPropertyType)
+                if not pid or (not wrapped and pid.value[0] != proc.pid):
+                    continue
+                if state(d, w).get('name') == name and d.get_input_focus().focus == w:
+                    return w
+            except error.BadWindow:
+                continue  # A transient Chromium startup window vanished after query_tree().
         return None
 
     return wait_for(f'focused {name} window', find)
@@ -105,11 +114,28 @@ def begin_composition(d, user):
 
 
 def verify(case, before, during, after, result, lost):
-    expected = {'baseline': '', 'shared': 'sidelane', 'isolated': 'sidelane测试'}[case]
+    expected = {'baseline': '', 'shared': 'sidelane', 'isolated': 'sidelane测试', 'backend': 'Sidelane 测试!'}[case]
     if lost or not after['focus'] or result['focus'] or result['text'] != expected:
         raise RuntimeError('focus changed or target text mismatch')
     if before['ends'] or during != before or after['ends'] != 1 or after['starts'] != 1 or after['text'] != '你好':
         raise RuntimeError('foreground Pinyin interrupted or unexpected Rime conversion')
+
+
+def takeover(stack, d, target, user):
+    # Inside this virtual desktop only, open a third window while the first is still being filled.
+    runner = stack.enter_context(subprocess.Popen(['node', str(Path(__file__).with_name('ime_backend.mjs'))]))
+    stack.callback(runner.terminate)
+    wait_for('first character', lambda: state(d, target).get('text'))
+    other = stack.enter_context(subprocess.Popen(['xmessage', 'User changed windows in the lab']))
+    stack.callback(other.terminate)
+    wait_for('different foreground', lambda: d.get_input_focus().focus not in (target, user))
+    if runner.wait(timeout=15) != 0:
+        raise RuntimeError('the backend did not stop cleanly')
+    time.sleep(0.3)
+    draft = state(d, target)['text']
+    if not 0 < len(draft) < 64 or draft != 'a' * len(draft) or state(d, target)['focus']:
+        raise RuntimeError('wrong draft or local focus not released after interruption')
+    print(f'Takeover stopped background typing after {len(draft)}/64 characters')
 
 
 def main():
@@ -124,10 +150,22 @@ def main():
         target = launch(stack, d, 'target', 'gtk-im-context-simple' if isolated else 'fcitx')
         user = launch(stack, d, 'user', 'fcitx')
         wait_for('foreground editor', lambda: state(d, user).get('focus'))
+        if case == 'takeover':
+            takeover(stack, d, target, user)
+            return
         user.change_attributes(event_mask=X.FocusChangeMask)
         d.sync()
         before = begin_composition(d, user)
-        if case != 'baseline':
+        if case == 'backend':
+            def desktop_state():
+                pos = d.screen().root.query_pointer()
+                return pos.root_x, pos.root_y, d.get_selection_owner(d.intern_atom('CLIPBOARD'))
+
+            original = desktop_state()
+            subprocess.run(['node', str(Path(__file__).with_name('ime_backend.mjs'))], check=True, timeout=30)
+            if desktop_state() != original:
+                raise RuntimeError('pointer or clipboard ownership changed')
+        elif case != 'baseline':
             type_in_target(d, target, isolated)
         time.sleep(0.3)
         during = state(d, user)

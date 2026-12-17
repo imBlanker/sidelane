@@ -1,6 +1,7 @@
 <!doctype html>
 <meta charset="utf-8">
-<div id="editor" contenteditable="true"></div>
+<div id="editor" role="textbox" aria-label="Lab editor" contenteditable="true"></div>
+<input aria-label="Other editor">
 <script>
   const field = document.querySelector('#editor');
   const state = { name: location.search.slice(1), blurs: 0, starts: 0, ends: 0 };

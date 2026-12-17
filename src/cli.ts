@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, readFileSync, renameSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -36,6 +37,7 @@ Usage:
   sidelane consent    List the apps you allowed / denied for desktop control.
   sidelane consent allow|deny <exe path>   Remember a decision without being asked.
   sidelane consent revoke <exe path, file name or app name>   Forget a decision (you will be asked again).
+  sidelane xwayland <app> [args...]   Linux: launch one app for experimental background typing (isolated GTK IME).
   sidelane --version
 
 Config: ~/.sidelane/config.json (override dir with SIDELANE_HOME; SIDELANE_PORT, SIDELANE_TOKEN also work).
@@ -202,6 +204,17 @@ switch (cmd) {
       process.exit(1);
     });
     break;
+  case 'xwayland': {
+    if (process.platform !== 'linux' || !process.argv[3] || process.argv[3].startsWith('-')) {
+      process.stderr.write('Linux only. Usage: sidelane xwayland <app> [args...]\n');
+      process.exit(2);
+    }
+    const launcher = fileURLToPath(new URL('../native/linux/sidelane_xwayland.py', import.meta.url));
+    const child = spawnSync(process.env.SIDELANE_PYTHON || 'python3', [launcher, ...process.argv.slice(3)], { stdio: 'inherit' });
+    if (child.error) log(child.error.message);
+    process.exitCode = child.status ?? 1;
+    break;
+  }
   case 'consent':
     try {
       consentCommand(process.argv.slice(3));

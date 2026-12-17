@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # A second focus lab: preserving the foreground window is NOT enough to preserve an IME composition.
-# Usage: bash native/linux/lab/ime_lab.sh [baseline|shared|isolated]
+# Usage: bash native/linux/lab/ime_lab.sh [baseline|shared|isolated|backend|takeover]
 set -euo pipefail
 
 if [[ ${0##*/} != ime-lab-session ]]; then
   mode=${1:-isolated}
-  case "$mode" in baseline|shared|isolated) ;; *) echo 'expected baseline, shared or isolated' >&2; exit 2;; esac
+  case "$mode" in baseline|shared|isolated|backend|takeover) ;; *) echo 'expected baseline, shared, isolated, backend or takeover' >&2; exit 2;; esac
   here=$(cd "$(dirname "$0")" && pwd)
   work=$(mktemp -d /tmp/sidelane-ime.XXXXXXXX)
   trap 'rm -rf "$work"' EXIT
@@ -30,6 +30,9 @@ fi
 [[ $WAYLAND_DISPLAY == sidelane-ime && -S $XDG_RUNTIME_DIR/sidelane-ime && -n $DISPLAY ]]
 cd "$HOME"
 exec >result 2>&1
+if [[ $IME_CASE == backend || $IME_CASE == takeover ]]; then
+  busctl --user set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true
+fi
 mkdir -p .config/fcitx5
 printf '%s\n' '[Groups/0]' 'Name=Lab' 'Default Layout=us' 'DefaultIM=rime' \
   '[Groups/0/Items/0]' 'Name=keyboard-us' '[Groups/0/Items/1]' 'Name=rime' '[GroupOrder]' '0=Lab' >.config/fcitx5/profile

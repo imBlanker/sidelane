@@ -108,7 +108,7 @@ export class LinuxHost implements NativeHost {
   click(windowId: string, ref: string, expect: Expect): Promise<{ guard: Guard }> {
     return this.rpc.call('click', { windowId, ref, expect });
   }
-  setValue(windowId: string, ref: string, value: string, expect: Expect): Promise<{ guard: Guard }> {
+  setValue(windowId: string, ref: string, value: string, expect: Expect): Promise<{ guard: Guard; inputBackend?: 'xwayland' }> {
     return this.rpc.call('setValue', { windowId, ref, value, expect });
   }
   readValue(windowId: string, ref: string): Promise<string> {

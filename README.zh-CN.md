@@ -85,7 +85,7 @@ Sidelane 在合适的那一层把问题拆开：**隔离"视图和输入"，共�
 
 ## 桌面应用（实验性）
 
-`desktop_*` 工具在后台操作**一个绑定的原生窗口**：读取界面、点击元素、填写文字。全部通过**辅助功能接口的动作**完成，**不抢焦点，也不动鼠标**。核心代码与平台无关（`src/native/protocol.ts`），各操作系统由各自的「宿主」负责：
+`desktop_*` 工具在后台操作**一个绑定的原生窗口**：读取界面、点击元素、填写文字。默认使用**辅助功能接口**。下文可选的 Linux 输入方式只向指定窗口发事件。两种方式都不使用全局键盘队列、不移动鼠标、不碰剪贴板。核心代码与平台无关（`src/native/protocol.ts`），各操作系统由各自的「宿主」负责：
 
 | 系统 | 宿主 | 现状 |
 |---|---|---|
@@ -105,7 +105,18 @@ Linux 上的实验命令：`native/linux/lab/focus_lab.sh` 逐项探测；`nativ
 
 **中文输入法实验（不是桌面工具）。** 窗口没失焦，不代表正在拼的字没被打断。运行 `bash native/linux/lab/ime_lab.sh baseline`，再把最后一个参数分别换成 `shared` 和 `isolated`。每轮都使用独立的 KWin、D-Bus、Fcitx5/Rime 和两个临时 Chromium 配置。前台打出 `ni`，等后台输入，再打 `hao` 并按空格。共用 Fcitx 时实测得到「ni好」（实验以非零状态退出）；后台使用独立 GTK 输入上下文时，前台得到「你好」，后台得到「sidelane测试」。需要 Xwayland、python-xlib、Fcitx5 及其 GTK 模块、带拼音方案的 Rime。实验不改用户的输入法，也不代表已支持给任意 Electron 应用打字。
 
-**Linux QQ 3.2.36 实测（Xwayland 单次实验，非 `desktop_type` 功能）。** 开启辅助功能，仅为本次 QQ 启动设置 `GTK_IM_MODULE=gtk-im-context-simple`。实验脚本在后台输入中英文，从编辑器的文本子节点核对草稿后，通过 AT-SPI 点击发送。聊天记录出现一条我方消息，未观察到桌面焦点切换。实测时前台使用美式键盘，正在拼音输入的情况只在上述隔离实验中验证过。这种启动方式可能使 QQ 无法正常使用 Fcitx，正常重启 QQ 即可恢复，请勿全局设置。
+**可选的 XWayland 输入（实验性）。** 对没有 AT-SPI 写入接口的 Chromium/Electron 编辑器，`desktop_type` 可以改用窗口内的定向事件。默认关闭。请在辅助程序的 Python 环境中安装 python-xlib，完全退出目标应用后，由**用户本人**在与 Sidelane 相同的图形桌面会话里启动，Agent 不得代为启动：
+
+```sh
+sidelane xwayland linuxqq --force-renderer-accessibility
+# 使用已构建的源码目录：node dist/cli.js xwayland linuxqq --force-renderer-accessibility
+```
+
+- 使用应用原有数据，仅为这次启动设置 `GTK_IM_MODULE=gtk-im-context-simple`。请保留启动终端。仅直接子进程可用；不能接管已有实例，不支持原生 Wayland、启动后另起进程的程序或无法核实进程身份的沙箱。原有桌面授权仍然生效。
+- 需要 GTK 3、支持 X-Resource 进程校验的 XWayland、唯一可识别的可见目标窗口和可识别的前台应用。先在应用里选中空白的纯文本输入框，再切到其他应用，不要最小化目标。输入框必须保留应用内部焦点。仅接受单行 1–64 个可打印字符，不支持首尾或连续空格，不覆盖草稿，不输入密码、回车，也不会自动发送。
+- 每输入一个字符就回读核对。中断时可能留下部分草稿，请人工检查，不要盲目重试。成功后也必须重新获取快照才能继续。运行 `npm run build`，再执行 `bash native/linux/lab/ime_lab.sh backend` 测试实际启动和输入流程；参数换成 `takeover` 测试中途切换窗口（需 xmessage）。
+
+**Linux QQ 3.2.36 实测（早期独立脚本，未经集成版启动器验证）。** 开启辅助功能，仅为本次 QQ 启动设置 `GTK_IM_MODULE=gtk-im-context-simple`。实验脚本在后台输入中英文，从编辑器的文本子节点核对草稿后，通过 AT-SPI 点击发送。聊天记录出现一条我方消息，未观察到桌面焦点切换。实测时前台使用美式键盘，正在拼音输入的情况只在上述隔离实验中验证过。这种启动方式可能使 QQ 无法正常使用 Fcitx，正常重启 QQ 即可恢复，请勿全局设置。
 
 **Linux 上的注意事项：**
 

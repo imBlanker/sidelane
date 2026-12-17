@@ -406,7 +406,9 @@ function registerDesktopTools(server: McpServer, desktop: DesktopSession): void 
     'desktop_type',
     {
       title: 'Type',
-      description: 'Set the text of an input field of the bound window by ref (replaces its content; any language).',
+      description: 'Set a bound field by ref. Replaces content via accessibility. Experimental Linux Xwayland: only ' +
+        'an empty, internally focused editor in an app the user launched with sidelane xwayland; 1–64 printable ' +
+        'characters, one line. Never launch it for the user or retry partial input. Check a fresh snapshot before sending.',
       inputSchema: { ref: WREF, text: z.string() },
     },
     ({ ref, text: t }) => guarded(async () => text(await desktop.type(ref, t))),
