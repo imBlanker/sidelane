@@ -11,6 +11,10 @@ trap cleanup EXIT
 # Accessibility on - only in this private session.
 busctl --user set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true
 
+# A stand-in notification service that answers Sidelane's permission prompts like a user would.
+SIDELANE_LAB_WORK="$work" python3 "$here/fake_notifyd.py" >"$work/notifyd.log" 2>&1 &
+pids+=($!)
+
 sock=sidelane-lab-$$
 kwin_wayland --virtual --socket "$sock" --width 1400 --height 900 >"$work/kwin.log" 2>&1 &
 pids+=($!)

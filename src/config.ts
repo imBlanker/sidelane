@@ -5,6 +5,19 @@ import { join } from 'node:path';
 import { DEFAULT_PORT } from './protocol.js';
 import { mergePolicy, type Policy } from './policy/policy.js';
 
+export interface DesktopConfig {
+  /**
+   * "ask" (default): the user is asked, on their desktop, before an agent may operate an app (once per
+   * agent session, or remembered). "allow": never ask - only for unattended test machines.
+   */
+  consent: 'ask' | 'allow';
+  consentTimeoutMs: number;
+  /** Show a live preview of windows kept working invisibly (Windows). */
+  preview: boolean;
+}
+
+export const DEFAULT_DESKTOP: DesktopConfig = { consent: 'ask', consentTimeoutMs: 120_000, preview: true };
+
 export interface SidelaneConfig {
   port: number;
   /** Pairing secret shared with the extension. */
@@ -13,6 +26,7 @@ export interface SidelaneConfig {
   extensionIds: string[];
   /** Desktop host module (package name or path); default: built-in AT-SPI on Linux, `sidelane-windows` on Windows. */
   nativeHost?: string;
+  desktop: DesktopConfig;
   policy: Policy;
 }
 
@@ -71,7 +85,18 @@ export function loadConfig(env: Env = process.env): LoadedConfig {
     token: env.SIDELANE_TOKEN || (raw.token as string),
     extensionIds: Array.isArray(raw.extensionIds) ? (raw.extensionIds as string[]) : [],
     nativeHost: typeof raw.nativeHost === 'string' ? raw.nativeHost : undefined,
+    desktop: parseDesktop(raw.desktop),
     policy: mergePolicy(raw.policy as Parameters<typeof mergePolicy>[0]),
   };
   return { config, path, created };
+}
+
+function parseDesktop(raw: unknown): DesktopConfig {
+  const d = (raw && typeof raw === 'object' ? raw : {}) as Partial<Record<keyof DesktopConfig, unknown>>;
+  const timeout = Number(d.consentTimeoutMs);
+  return {
+    consent: d.consent === 'allow' ? 'allow' : 'ask',
+    consentTimeoutMs: Number.isFinite(timeout) && timeout >= 10_000 && timeout <= 600_000 ? timeout : DEFAULT_DESKTOP.consentTimeoutMs,
+    preview: d.preview === false ? false : true,
+  };
 }

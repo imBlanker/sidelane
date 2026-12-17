@@ -22,8 +22,23 @@ export class JsonLinesProcess {
     });
   }
 
-  static async start(command: string, args: string[], label: string, env?: NodeJS.ProcessEnv): Promise<JsonLinesProcess> {
-    const proc = spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: env ?? process.env });
+  /**
+   * detached: the helper is not killed together with this process (Windows: not put into Node's
+   * kill-on-close job). It then still exits when its stdin closes, after cleaning up - which matters for
+   * helpers that change other windows (ghost mode): a hard kill would skip that cleanup.
+   */
+  static async start(
+    command: string,
+    args: string[],
+    label: string,
+    opts: { env?: NodeJS.ProcessEnv; detached?: boolean } = {},
+  ): Promise<JsonLinesProcess> {
+    const proc = spawn(command, args, {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+      env: opts.env ?? process.env,
+      detached: opts.detached ?? false,
+    });
     let stderr = '';
     proc.stderr.setEncoding('utf8');
     proc.stderr.on('data', (d: string) => (stderr = (stderr + d).slice(-2000)));

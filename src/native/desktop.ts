@@ -1,5 +1,6 @@
 import type { Policy } from '../policy/policy.js';
 import { RESERVED_HINT, reservedReason, truncate } from '../policy/sensitive.js';
+import { ConsentStore } from './consent.js';
 import { WINDOW_CONTROL_NAMES, type Guard, type NativeHost, type Renderable, type WindowInfo } from './protocol.js';
 import { renderNative, type RefTarget } from './render.js';
 
@@ -11,6 +12,11 @@ export interface DesktopOptions {
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => { cancel(): void };
+  /**
+   * Per-app consent. mode "ask" (default): before an agent session may operate an app, the user is asked
+   * on their desktop (non-activating prompt / notification); "remember" answers go to the store.
+   */
+  consent?: { mode: 'ask' | 'allow'; timeoutMs: number; store: ConsentStore | null };
 }
 
 export class DesktopError extends Error {}
@@ -19,8 +25,16 @@ interface Bound {
   info: WindowInfo;
   /** Short handle shown to the agent: A, B, C ... */
   slot: string;
+  appId: string;
   releaseTimer?: { cancel(): void };
   ghosted: boolean;
+  /** Input before the bind is not reported (the user may have used the app before asking the agent). */
+  boundAt: number;
+  /** When the agent last read this window (its refs describe the window as it was then). */
+  observedAt?: number;
+  /** Latest user / other-program input already reported to the agent. */
+  seenUserAt?: number;
+  seenProgramAt?: number;
 }
 
 interface RefEntry extends RefTarget {
@@ -39,6 +53,11 @@ const SLOTS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
  *  - pause while the user is using a bound window (it is the active window)
  *  - refuse the final submission of a whole form (reserved for the user personally)
  *  - every action reports whether focus was taken; if it ever is, everything stops
+ *  - the user decides which apps an agent may operate (asked once per session, or remembered); a
+ *    revocation applies to the very next action
+ *  - a window is used by one agent session at a time (lease from the shared desktop service)
+ *  - refs are not trusted once the user (or another program) pressed keys or buttons in the window
+ *    after the agent's last snapshot: the agent must look again before acting
  */
 export class DesktopSession {
   private readonly bound = new Map<string, Bound>(); // windowId -> Bound
@@ -51,6 +70,10 @@ export class DesktopSession {
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly now: () => number;
   private readonly setTimer: (fn: () => void, ms: number) => { cancel(): void };
+  private readonly consent: { mode: 'ask' | 'allow'; timeoutMs: number; store: ConsentStore | null };
+  /** Apps the user allowed for this agent session only ("allow" without "remember"). */
+  private readonly sessionGrants = new Set<string>();
+  private readonly pendingConsent = new Map<string, Promise<void>>();
 
   constructor(
     private readonly getHost: () => Promise<NativeHost>,
@@ -61,6 +84,7 @@ export class DesktopSession {
     this.releaseAfterMs = opts.releaseAfterMs ?? 20_000;
     this.sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.now = opts.now ?? Date.now;
+    this.consent = opts.consent ?? { mode: 'ask', timeoutMs: 120_000, store: null };
     this.setTimer =
       opts.setTimer ??
       ((fn, ms) => {
@@ -86,7 +110,12 @@ export class DesktopSession {
     }
     const lines = wins.map((w) => {
       const b = this.bound.get(w.id);
-      return `- ${JSON.stringify(w.title)} (${w.app}, id=${w.id}${w.minimized ? ', minimized' : ''})${b ? ` [bound as ${b.slot}]` : ''}`;
+      const tags = [
+        ...(w.minimized ? ['minimized'] : []),
+        ...(w.elevated ? ['admin - not operable'] : []),
+        ...(w.heldBy ? ['in use by another agent session'] : []),
+      ];
+      return `- ${JSON.stringify(w.title)} (${w.app}, id=${w.id}${tags.length ? `, ${tags.join(', ')}` : ''})${b ? ` [bound as ${b.slot}]` : ''}`;
     });
     return [...lines, ...(hint ? [hint] : [])].join('\n');
   }
@@ -95,7 +124,7 @@ export class DesktopSession {
    * Bind a window. By default it replaces the group; with add=true it joins the group.
    * The title must match exactly, or uniquely contain the query.
    */
-  async bind(title: string, app?: string, opts: { add?: boolean } = {}): Promise<string> {
+  async bind(title: string, app?: string, opts: { add?: boolean; reason?: string } = {}): Promise<string> {
     const host = await this.host();
     const wins = (await host.windows(title)).filter((w) => !app || w.app.toLowerCase() === app.toLowerCase());
     const exact = wins.filter((w) => w.title === title);
@@ -108,13 +137,34 @@ export class DesktopSession {
           : `Ambiguous: ${wins.length} windows match. Use the exact title and/or app:\n${wins.map((w) => `- ${JSON.stringify(w.title)} (${w.app})`).join('\n')}`,
       );
     }
-    if (!opts.add) await this.unbindAll();
-    this.tripped = null;
     let b = this.bound.get(pick.id);
+    if (!b) {
+      if (pick.heldBy) {
+        throw new DesktopError(
+          `${JSON.stringify(pick.title)} is in use by another agent session (${pick.heldBy}). Two agents never share a window: wait until it is released, or ask the user.`,
+        );
+      }
+      if (pick.elevated) {
+        throw new DesktopError(
+          `${JSON.stringify(pick.title)} runs with administrator rights. Sidelane does not operate admin windows (too much power, and Windows isolates them). Ask the user to do this step themselves.`,
+        );
+      }
+      await host.lease?.(pick.id, pick.title).catch((e: Error) => {
+        throw new DesktopError(/IN_USE/.test(e.message) ? e.message.replace(/^IN_USE: /, '') + ' Wait, or ask the user.' : e.message);
+      });
+      try {
+        await this.ensureConsent(pick, opts.reason);
+      } catch (e) {
+        await host.unlease?.(pick.id).catch(() => {});
+        throw e;
+      }
+    }
+    if (!opts.add) for (const other of [...this.bound.values()]) if (other.info.id !== pick.id) await this.drop(other);
+    this.tripped = null;
     if (!b) {
       const used = new Set([...this.bound.values()].map((x) => x.slot));
       const slot = [...SLOTS].find((s) => !used.has(s)) ?? `W${this.bound.size + 1}`;
-      b = { info: pick, slot, ghosted: false };
+      b = { info: pick, slot, ghosted: false, appId: ConsentStore.appId(pick), boundAt: this.now() };
       this.bound.set(pick.id, b);
     }
     this.current = pick.id;
@@ -139,15 +189,95 @@ export class DesktopSession {
       return n ? `Released ${n} window(s).` : 'Nothing was bound.';
     }
     const b = this.lookup(window);
+    await this.drop(b);
+    return `Released ${b.slot} ${JSON.stringify(b.info.title)}.`;
+  }
+
+  /** Give one window back (previous state, lease) and forget it. */
+  private async drop(b: Bound): Promise<void> {
     await this.releaseWindow(b);
     this.bound.delete(b.info.id);
     for (const [k, r] of this.refs) if (r.windowId === b.info.id) this.refs.delete(k);
     if (this.current === b.info.id) this.current = this.bound.keys().next().value ?? null;
-    return `Released ${b.slot} ${JSON.stringify(b.info.title)}.`;
+    const host = await this.host().catch(() => null);
+    await host?.unlease?.(b.info.id).catch(() => {});
+  }
+
+  // ---------------------------------------------------------------- per-app consent
+
+  /**
+   * The user decides which apps an agent may operate. Remembered decisions apply at once; otherwise the
+   * user is asked on their desktop (never by the agent, never through the chat), at most once per app and
+   * agent session. No answer = refused and nothing saved.
+   */
+  private async ensureConsent(w: WindowInfo, reason?: string): Promise<void> {
+    if (this.consent.mode === 'allow') return;
+    const id = ConsentStore.appId(w);
+    const rec = this.consent.store?.get(id);
+    if (rec?.decision === 'deny') throw this.denied(w);
+    if (rec?.decision === 'allow' || this.sessionGrants.has(id)) return;
+    const pending = this.pendingConsent.get(id);
+    if (pending) return pending;
+    const p = this.askUser(w, id, reason).finally(() => this.pendingConsent.delete(id));
+    this.pendingConsent.set(id, p);
+    return p;
+  }
+
+  private async askUser(w: WindowInfo, id: string, reason?: string): Promise<void> {
+    const host = await this.host();
+    const exePath = w.exePath ?? w.app;
+    if (!host.askConsent) {
+      throw new DesktopError(
+        `The user has not allowed Sidelane to operate ${w.app}, and cannot be asked on this desktop. ` +
+          `Tell the user; they can allow it with: sidelane consent allow "${exePath}"`,
+      );
+    }
+    const secs = Math.round(this.consent.timeoutMs / 1000);
+    const d = await host
+      .askConsent({ app: w.app, exePath, title: w.title, reason, timeoutMs: this.consent.timeoutMs })
+      .catch((e: Error) => {
+        throw new DesktopError(`Could not ask the user for permission to operate ${w.app}: ${e.message}`);
+      });
+    const save = (decision: 'allow' | 'deny') => this.consent.store?.set(id, { decision, app: w.app, exePath });
+    switch (d) {
+      case 'allow-always':
+        save('allow');
+        this.sessionGrants.add(id);
+        return;
+      case 'allow-once':
+        this.sessionGrants.add(id);
+        return;
+      case 'deny-always':
+        save('deny');
+        throw this.denied(w);
+      case 'deny-once':
+        throw new DesktopError(`The user declined to let you operate ${w.app} right now. Do not retry or work around it; ask the user in chat if needed.`);
+      default:
+        throw new DesktopError(
+          `The user did not answer the permission prompt for ${w.app} within ${secs}s (nothing was saved). Tell the user a ` +
+            `Sidelane prompt is waiting in the corner of their screen, then call desktop_bind again.`,
+        );
+    }
+  }
+
+  private denied(w: { app: string; exePath?: string }): DesktopError {
+    return new DesktopError(
+      `The user does not allow Sidelane to operate ${w.app}. Do not retry or work around it (no other tool either). ` +
+        `If the user changes their mind they can run: sidelane consent revoke "${w.exePath ?? w.app}"`,
+    );
+  }
+
+  /** A revocation ("always deny") applies to the very next action, even for windows already bound. */
+  private async checkStillAllowed(b: Bound): Promise<void> {
+    if (this.consent.mode === 'allow' || !this.consent.store) return;
+    if (this.consent.store.get(b.appId)?.decision !== 'deny') return;
+    this.sessionGrants.delete(b.appId);
+    await this.drop(b);
+    throw this.denied(b.info);
   }
 
   private async unbindAll(): Promise<void> {
-    for (const b of this.bound.values()) await this.releaseWindow(b);
+    for (const b of [...this.bound.values()]) await this.drop(b);
     this.bound.clear();
     this.refs.clear();
     this.current = null;
@@ -182,8 +312,7 @@ export class DesktopSession {
   private async verifyIdentity(b: Bound): Promise<string | null> {
     const now = (await (await this.host()).windows()).find((x) => x.id === b.info.id && x.pid === b.info.pid);
     if (!now) {
-      this.bound.delete(b.info.id);
-      if (this.current === b.info.id) this.current = null;
+      await this.drop(b);
       throw new DesktopError(`The bound window ${JSON.stringify(b.info.title)} is gone. Bind again.`);
     }
     const renamed = now.title !== b.info.title ? `(Window title changed: ${JSON.stringify(b.info.title)} → ${JSON.stringify(now.title)}.)` : null;
@@ -222,6 +351,44 @@ export class DesktopSession {
     b.ghosted = false;
     const host = await this.host().catch(() => null);
     await host?.release?.(b.info.id).catch(() => {});
+  }
+
+  /**
+   * Did the user (or another program) press keys or buttons in the window since the agent last read it?
+   * Before an action the agent's refs are then no longer trusted: they are reset and nothing is done
+   * until the agent has looked again. Pointer movement alone does not count.
+   */
+  private async checkActivity(b: Bound, forAction: boolean): Promise<string[]> {
+    const host = await this.host();
+    const rep = host.activity ? await host.activity([b.info.id]).catch(() => null) : null;
+    const a = rep?.available ? rep.windows[b.info.id] : undefined;
+    if (!a) return [];
+    const t = this.now();
+    const since = b.observedAt ?? b.boundAt;
+    const name = `${b.slot} ${JSON.stringify(b.info.title)}`;
+    const ago = (at: number) => `${Math.max(0, Math.round((t - at) / 1000))}s ago`;
+    const userAt = a.userMsAgo == null ? null : t - a.userMsAgo;
+    const progAt = a.programMsAgo == null ? null : t - a.programMsAgo;
+    const touched: string[] = [];
+    if (userAt != null && userAt > since && userAt > (b.seenUserAt ?? -Infinity)) {
+      b.seenUserAt = userAt;
+      touched.push(`The user pressed keys or clicked in ${name} (${ago(userAt)})`);
+    }
+    if (progAt != null && progAt > since && progAt > (b.seenProgramAt ?? -Infinity)) {
+      b.seenProgramAt = progAt;
+      touched.push(
+        `${a.program ?? 'Another program'} sent input to ${name} (${ago(progAt)}); never operate one window with two automation tools at once`,
+      );
+    }
+    if (!touched.length) return [];
+    if (forAction && b.observedAt !== undefined) {
+      for (const [k, r] of this.refs) if (r.windowId === b.info.id) this.refs.delete(k);
+      throw new DesktopError(
+        `${touched.join('. ')} after your last snapshot, so the window may have changed. Nothing was done and its refs were ` +
+          'reset: take a new desktop_snapshot first. If the user is working in it, wait or ask them.',
+      );
+    }
+    return touched.map((s) => `${s}.`);
   }
 
   /** Pause while the user is using the window. */
@@ -266,11 +433,15 @@ export class DesktopSession {
 
   async snapshot(opts: { window?: string; query?: string; offset?: number; maxChars?: number } = {}): Promise<string> {
     const b = this.lookup(opts.window);
+    await this.checkStillAllowed(b);
     const renamed = await this.verifyIdentity(b);
-    const notes = await this.keepRendering(b);
+    const seen = await this.checkActivity(b, false);
+    const notes = [...seen, ...(await this.keepRendering(b))];
     this.current = b.info.id;
     const host = await this.host();
+    const startedAt = this.now(); // input during the read counts as "after" it: conservative
     const snap = await host.snapshot(b.info.id, 4000);
+    b.observedAt = startedAt;
     const r = renderNative(snap.nodes, opts);
     // Refs of this window are replaced; refs of the other windows in the group stay valid.
     for (const [k, e] of this.refs) if (e.windowId === b.info.id) this.refs.delete(k);
@@ -293,8 +464,10 @@ export class DesktopSession {
     }
     const reserved = reservedReason(this.policy.reserved, [t.label, t.name]);
     if (reserved) throw new DesktopError(`Refused: ${reserved}. ${RESERVED_HINT}`);
+    await this.checkStillAllowed(b);
     await this.verifyIdentity(b);
     const wait = await this.waitForUser(b);
+    await this.checkActivity(b, true);
     const notes = await this.keepRendering(b);
     const r = await (await this.host()).click(b.info.id, t.path, { role: t.role, name: t.name }).catch(stale);
     const ok = await this.checkGuard(r.guard);
@@ -307,8 +480,10 @@ export class DesktopSession {
     if (!t.editable) throw new DesktopError(`${ref} is not a text field.`);
     if (t.readonly) throw new DesktopError(`${ref} is read-only (a picker field): tap the 选择 / picker next to it instead.`);
     if (t.protectedText) throw new DesktopError(`${ref} is a password field: ask the user to enter it.`);
+    await this.checkStillAllowed(b);
     await this.verifyIdentity(b);
     const wait = await this.waitForUser(b);
+    await this.checkActivity(b, true);
     const notes = await this.keepRendering(b);
     const host = await this.host();
     const r = await host.setValue(b.info.id, t.path, text, { role: t.role }).catch(stale);
@@ -322,13 +497,14 @@ export class DesktopSession {
     return [...wait, ...notes, `Typed into ${truncate(t.label || ref, 60)} in ${b.slot}. ${ok}`, verified].join('\n');
   }
 
-  async screenshot(window?: string): Promise<{ png: string; note: string | null }> {
+  async screenshot(window?: string): Promise<{ png: string; mimeType: string; note: string | null }> {
     const b = this.lookup(window);
+    await this.checkStillAllowed(b);
     await this.verifyIdentity(b);
-    const notes = await this.keepRendering(b);
+    const notes = [...(await this.checkActivity(b, false)), ...(await this.keepRendering(b))];
     if (b.ghosted) await this.sleep(300); // let a just-resumed window paint a fresh frame
     const shot = await (await this.host()).screenshot(b.info.id);
-    return { png: shot.png, note: notes.length ? notes.join('\n') : null };
+    return { png: shot.png, mimeType: shot.mimeType ?? 'image/png', note: notes.length ? notes.join('\n') : null };
   }
 
   async status(): Promise<string> {

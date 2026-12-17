@@ -1,6 +1,6 @@
 {
   "name": "sidelane",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Let an AI agent operate your real browser session and desktop apps in the background — no stolen focus, no separate login.",
   "type": "module",
   "license": "MIT",

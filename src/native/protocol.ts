@@ -62,6 +62,42 @@ export interface WindowInfo {
   app: string;
   pid: number;
   minimized: boolean;
+  /** Full path of the executable, when known: the identity the user's per-app consent is bound to. */
+  exePath?: string;
+  /** The process runs with administrator rights: accessibility access to it is blocked (UIPI). */
+  elevated?: boolean;
+  /** Set by the shared desktop service: another agent session is using this window. */
+  heldBy?: string;
+}
+
+/** The user's answer to "may the agent operate this app?". */
+export type ConsentDecision = 'allow-once' | 'allow-always' | 'deny-once' | 'deny-always' | 'timeout';
+
+export interface ConsentRequest {
+  /** Display name of the app. */
+  app: string;
+  exePath: string;
+  /** Title of the window the agent wants. */
+  title: string;
+  /** What the agent wants to do, in its own words (shown to the user). */
+  reason?: string;
+  timeoutMs: number;
+}
+
+export interface WindowActivity {
+  /** The user pressed a key, a mouse button or turned the wheel in this window this long ago. */
+  userMsAgo: number | null;
+  /** Another program injected input into this window this long ago. */
+  programMsAgo: number | null;
+  /** Which program, when it identifies itself (e.g. "DeepSeek Harness computer use"). */
+  program: string | null;
+}
+
+export interface ActivityReport {
+  /** False when the platform cannot observe input (then windows is empty). */
+  available: boolean;
+  userIdleMs: number | null;
+  windows: Record<string, WindowActivity>;
 }
 
 export interface Guard {
@@ -102,8 +138,17 @@ export interface NativeHost {
   /** Replace the text of a field without activating its window. */
   setValue(windowId: string, ref: string, value: string, expect: Expect): Promise<{ guard: Guard }>;
   readValue(windowId: string, ref: string): Promise<string>;
-  /** PNG (base64) of the window, captured without activating it. May reject as unsupported. */
-  screenshot(windowId: string): Promise<{ png: string }>;
+  /** Image (base64; PNG unless mimeType says otherwise) of the window, captured without activating it. May reject as unsupported. */
+  screenshot(windowId: string): Promise<{ png: string; mimeType?: string }>;
+  /** Who (the user / another program) pressed keys or buttons in these windows, and when. */
+  activity?(windowIds: string[]): Promise<ActivityReport>;
+  /** Ask the user, on their desktop and without taking their focus, whether the agent may operate an app. */
+  askConsent?(req: ConsentRequest): Promise<ConsentDecision>;
+  /** Host options: preview = show live previews of windows kept working invisibly. */
+  configure?(opts: { preview?: boolean }): Promise<void>;
+  /** Shared desktop service: reserve a window for this session (fails if another session holds it). */
+  lease?(windowId: string, title: string): Promise<void>;
+  unlease?(windowId: string): Promise<void>;
   /** Why windows may be missing (e.g. accessibility disabled), or null if all is well. */
   diagnose?(): Promise<string | null>;
   /**
@@ -129,6 +174,11 @@ export interface Renderable {
 /** A native host module (e.g. `sidelane-windows`) exports this. */
 export interface NativeHostModule {
   createHost(opts: { binDir: string }): Promise<NativeHost>;
+  /**
+   * Start a program fully detached: outside the caller's job object and process tree, so that closing
+   * the agent's terminal cannot kill it (used for the shared desktop service on Windows).
+   */
+  spawnDetached?(opts: { binDir: string }, command: string, args: string[]): Promise<{ pid: number; breakaway: boolean }>;
 }
 
 /** Names of window-control buttons. Clicking these is refused even if a host fails to flag them as chrome. */

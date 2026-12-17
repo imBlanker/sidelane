@@ -5,7 +5,7 @@
  *   native/linux/lab/lab_env.sh npx vitest run --config vitest.e2e.config.ts test/e2e/linux-desktop.test.ts
  */
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -44,7 +44,8 @@ describe.skipIf(!inLab)('Linux desktop layer in the lab (AT-SPI, KWin Wayland)',
 
   beforeAll(async () => {
     host = await LinuxHost.start();
-    desktop = new DesktopSession(async () => host, mergePolicy({}));
+    // Real consent path: the lab's notification service answers the prompt (see fake_notifyd.py).
+    desktop = new DesktopSession(async () => host, mergePolicy({}), { consent: { mode: 'ask', timeoutMs: 20_000, store: null } });
   });
   afterAll(() => host?.close());
 
@@ -69,6 +70,9 @@ describe.skipIf(!inLab)('Linux desktop layer in the lab (AT-SPI, KWin Wayland)',
     snap = await desktop.snapshot();
     expect(snap).toMatch(/clicks=1 value=张三 Alice active=0/);
     expect(await userActive()).toBe(true);
+    // The bind asked the user through a desktop notification (answered by the lab's notification service).
+    const asked = join(process.env.SIDELANE_LAB_WORK ?? '/tmp', 'notifications.log');
+    expect(existsSync(asked) ? readFileSync(asked, 'utf8') : '').toMatch(/Sidelane.*\n?.*GTKLAB/s);
   });
 
   it('Qt: types into a dialog in the background', async () => {

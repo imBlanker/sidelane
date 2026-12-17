@@ -1,7 +1,26 @@
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { ConsentStore } from '../../src/native/consent.js';
 import { renderNative } from '../../src/native/render.js';
 import { DesktopSession } from '../../src/native/desktop.js';
-import type { Coverage, Expect, FocusState, Guard, NativeHost, NativeNodeWithStates, NodeRole, NodeStates, Renderable, WindowInfo } from '../../src/native/protocol.js';
+import type {
+  ActivityReport,
+  ConsentDecision,
+  ConsentRequest,
+  Coverage,
+  Expect,
+  FocusState,
+  Guard,
+  NativeHost,
+  NativeNodeWithStates,
+  NodeRole,
+  NodeStates,
+  Renderable,
+  WindowActivity,
+  WindowInfo,
+} from '../../src/native/protocol.js';
 import { mergePolicy } from '../../src/policy/policy.js';
 import { reservedReason } from '../../src/policy/sensitive.js';
 
@@ -96,6 +115,13 @@ class FakeHost implements NativeHost {
   ghosts = new Set<string>();
   activate = false;
   userOpened = false;
+  /** Next answers of the user to permission prompts. */
+  answers: ConsentDecision[] = [];
+  prompts: ConsentRequest[] = [];
+  activityOf: Record<string, WindowActivity> = {};
+  leases = new Set<string>();
+  leaseError: string | null = null;
+  extra: Partial<WindowInfo> = {};
   private log(cmd: string, ...args: unknown[]) {
     this.calls.push({ cmd, args });
   }
@@ -103,7 +129,7 @@ class FakeHost implements NativeHost {
     return { guard: { targetActivated: this.activate, userInputDuring: false, restored: true } };
   }
   async windows(query?: string): Promise<WindowInfo[]> {
-    const win = { id: '42', title: '粤就业', app: 'WeChatAppEx.exe', pid: 7, minimized: this.hidden.has('42') };
+    const win = { id: '42', title: '粤就业', app: 'WeChatAppEx.exe', pid: 7, exePath: 'C:\\WeChat\\WeChatAppEx.exe', minimized: this.hidden.has('42'), ...this.extra };
     return [win, { ...win, id: '43', title: '粤聚英才', minimized: this.hidden.has('43') }].filter((w) => !query || w.title.includes(query));
   }
   async focusState(): Promise<FocusState> {
@@ -142,11 +168,27 @@ class FakeHost implements NativeHost {
     this.log('release', windowId);
     this.ghosts.delete(windowId);
   }
+  async askConsent(req: ConsentRequest): Promise<ConsentDecision> {
+    this.prompts.push(req);
+    return this.answers.shift() ?? 'timeout';
+  }
+  async activity(ids: string[]): Promise<ActivityReport> {
+    return { available: true, userIdleMs: 0, windows: Object.fromEntries(ids.map((i) => [i, this.activityOf[i] ?? { userMsAgo: null, programMsAgo: null, program: null }])) };
+  }
+  async lease(windowId: string): Promise<void> {
+    if (this.leaseError) throw new Error(this.leaseError);
+    this.leases.add(windowId);
+  }
+  async unlease(windowId: string): Promise<void> {
+    this.leases.delete(windowId);
+  }
   close() {}
 }
 
-function setup() {
+function setup(opts: { answers?: ConsentDecision[]; store?: ConsentStore; mode?: 'ask' | 'allow' } = {}) {
   const host = new FakeHost();
+  host.answers = opts.answers ?? ['allow-once', 'allow-once', 'allow-once'];
+  const store = opts.store ?? new ConsentStore(join(mkdtempSync(join(tmpdir(), 'sl-consent-')), 'consent.json'));
   let t = 0;
   const timers: Array<{ fn: () => void; at: number; dead: boolean }> = [];
   const d = new DesktopSession(async () => host, mergePolicy({}), {
@@ -154,6 +196,7 @@ function setup() {
     now: () => t,
     conflictWaitMs: 3000,
     releaseAfterMs: 20_000,
+    consent: { mode: opts.mode ?? 'ask', timeoutMs: 120_000, store },
     setTimer: (fn, ms) => {
       const timer = { fn, at: t + ms, dead: false };
       timers.push(timer);
@@ -165,7 +208,7 @@ function setup() {
     for (const x of timers) if (!x.dead && x.at <= t) { x.dead = true; x.fn(); }
     await new Promise((r) => setTimeout(r, 0));
   };
-  return { host, d, advance };
+  return { host, d, advance, store, time: () => t };
 }
 const refOf = (snap: string, re: RegExp) => re.exec(snap)![1];
 
@@ -268,5 +311,163 @@ describe('DesktopSession', () => {
     const { d } = setup();
     await d.bind('粤就业');
     await expect(d.click('w1')).rejects.toThrow(/Take a desktop_snapshot first/);
+  });
+});
+describe('DesktopSession: the user decides which apps an agent may operate', () => {
+  it('asks once per app and session; a second window of the same app is not asked again', async () => {
+    const { host, d } = setup({ answers: ['allow-once'] });
+    await d.bind('粤就业', undefined, { reason: '填写简历' });
+    expect(host.prompts).toHaveLength(1);
+    expect(host.prompts[0]).toMatchObject({ app: 'WeChatAppEx.exe', exePath: 'C:\\WeChat\\WeChatAppEx.exe', title: '粤就业', reason: '填写简历' });
+    await d.bind('粤聚英才', undefined, { add: true });
+    expect(host.prompts).toHaveLength(1);
+  });
+
+  it('remembers "always allow" across sessions, but not a one-time allow', async () => {
+    const first = setup({ answers: ['allow-always'] });
+    await first.d.bind('粤就业');
+    expect(first.store.list()).toHaveLength(1);
+    const second = setup({ store: first.store, answers: [] });
+    await second.d.bind('粤就业');
+    expect(second.host.prompts).toHaveLength(0);
+    const once = setup({ answers: ['allow-once'] });
+    await once.d.bind('粤就业');
+    expect(once.store.list()).toHaveLength(0);
+  });
+
+  it('a refusal stops the bind; "always deny" is remembered and refused without asking', async () => {
+    const a = setup({ answers: ['deny-once'] });
+    await expect(a.d.bind('粤就业')).rejects.toThrow(/declined.*Do not retry/);
+    expect(a.store.list()).toHaveLength(0);
+    expect(a.host.leases.size).toBe(0); // the lease is given back
+    const b = setup({ answers: ['deny-always'] });
+    await expect(b.d.bind('粤就业')).rejects.toThrow(/does not allow Sidelane to operate WeChatAppEx.exe/);
+    const c = setup({ store: b.store, answers: [] });
+    await expect(c.d.bind('粤就业')).rejects.toThrow(/does not allow/);
+    expect(c.host.prompts).toHaveLength(0);
+  });
+
+  it('no answer in time: refused, nothing saved, the agent is told where the prompt is', async () => {
+    const { d, store } = setup({ answers: ['timeout'] });
+    await expect(d.bind('粤就业')).rejects.toThrow(/did not answer.*nothing was saved.*corner of their screen/s);
+    expect(store.list()).toHaveLength(0);
+  });
+
+  it('a revocation applies to the very next action and releases the window', async () => {
+    const { host, d, store } = setup();
+    host.hidden.add('42');
+    await d.bind('粤就业');
+    const snap = await d.snapshot();
+    store.set(ConsentStore.appId({ exePath: 'C:\\WeChat\\WeChatAppEx.exe', app: 'WeChatAppEx.exe' }), {
+      decision: 'deny',
+      app: 'WeChatAppEx.exe',
+      exePath: 'C:\\WeChat\\WeChatAppEx.exe',
+    });
+    await expect(d.click(refOf(snap, /text "保存" \[ref=(w\d+)\]/))).rejects.toThrow(/does not allow/);
+    expect(host.ghosts.size).toBe(0);
+    expect(host.leases.size).toBe(0);
+    expect(host.calls.some((c) => c.cmd === 'click')).toBe(false);
+  });
+
+  it('mode "allow" never asks', async () => {
+    const { host, d } = setup({ mode: 'allow', answers: [] });
+    await d.bind('粤就业');
+    expect(host.prompts).toHaveLength(0);
+  });
+});
+
+describe('DesktopSession: one window, one agent', () => {
+  it('leases the window on bind and gives it back on unbind and close', async () => {
+    const { host, d } = setup();
+    await d.bind('粤就业');
+    expect([...host.leases]).toEqual(['42']);
+    await d.unbind();
+    expect(host.leases.size).toBe(0);
+    await d.bind('粤就业');
+    await d.close();
+    expect(host.leases.size).toBe(0);
+  });
+
+  it('refuses windows another agent session uses, and admin windows, without asking the user', async () => {
+    const a = setup();
+    a.host.leaseError = 'IN_USE: another agent session (Claude Code, pid 9) is using this window.';
+    await expect(a.d.bind('粤就业')).rejects.toThrow(/another agent session \(Claude Code, pid 9\).*Wait, or ask the user/);
+    expect(a.host.prompts).toHaveLength(0);
+    const b = setup();
+    b.host.extra = { heldBy: 'Codex, pid 5' };
+    expect(await b.d.listWindows()).toMatch(/in use by another agent session/);
+    await expect(b.d.bind('粤就业')).rejects.toThrow(/in use by another agent session \(Codex, pid 5\)/);
+    const c = setup();
+    c.host.extra = { elevated: true };
+    await expect(c.d.bind('粤就业')).rejects.toThrow(/administrator rights/);
+    expect(c.host.leases.size).toBe(0);
+  });
+
+  it('a failed bind does not drop the windows already bound', async () => {
+    const { host, d } = setup({ answers: ['allow-once', 'deny-once'] });
+    host.extra = {};
+    await d.bind('粤就业');
+    host.extra = { exePath: 'C:\\Other\\Other.exe', app: 'Other.exe' };
+    await expect(d.bind('粤聚英才')).rejects.toThrow(/declined/);
+    expect(await d.status()).toMatch(/1 bound window/);
+  });
+});
+
+describe('DesktopSession: the user or another program touched the window', () => {
+  it('reports input that happened after the last look, and refuses to act on old refs', async () => {
+    const { host, d, time, advance } = setup();
+    await d.bind('粤就业');
+    const snap = await d.snapshot();
+    const save = refOf(snap, /text "保存" \[ref=(w\d+)\]/);
+    await advance(3_000);
+    host.activityOf['42'] = { userMsAgo: 1_000, programMsAgo: null, program: null };
+    await expect(d.click(save)).rejects.toThrow(/The user pressed keys or clicked in A "粤就业".*refs were reset/s);
+    expect(host.calls.some((c) => c.cmd === 'click')).toBe(false);
+    await expect(d.click(save)).rejects.toThrow(/Unknown ref/);
+    const again = await d.snapshot();
+    expect(again).not.toMatch(/pressed keys/); // already reported
+    expect(await d.click(refOf(again, /text "保存" \[ref=(w\d+)\]/))).toMatch(/Tapped 保存/);
+    expect(time()).toBeGreaterThan(0);
+  });
+
+  it('input from before the last look does not count', async () => {
+    const { host, d, advance } = setup();
+    await advance(10_000);
+    await d.bind('粤就业');
+    host.activityOf['42'] = { userMsAgo: 5_000, programMsAgo: null, program: null }; // before the bind
+    const snap = await d.snapshot();
+    expect(snap).not.toMatch(/pressed keys/);
+    expect(await d.click(refOf(snap, /text "保存" \[ref=(w\d+)\]/))).toMatch(/Tapped/);
+  });
+
+  it('names another automation program that sent input, and asks for one tool per window', async () => {
+    const { host, d, advance } = setup();
+    await d.bind('粤就业');
+    const snap = await d.snapshot();
+    await advance(2_000);
+    host.activityOf['42'] = { userMsAgo: null, programMsAgo: 500, program: 'DeepSeek Harness computer use' };
+    await expect(d.click(refOf(snap, /text "保存" \[ref=(w\d+)\]/))).rejects.toThrow(
+      /DeepSeek Harness computer use sent input to A "粤就业".*never operate one window with two automation tools/s,
+    );
+  });
+});
+
+describe('ConsentStore', () => {
+  it('identifies apps by exact executable path (case-insensitive on Windows) and forgets by name', () => {
+    const s = new ConsentStore(join(mkdtempSync(join(tmpdir(), 'sl-cs-')), 'consent.json'));
+    const id = ConsentStore.appId({ exePath: 'C:/Program Files/Tencent/WeChat/WeChatAppEx.exe', app: 'x' }, 'win32');
+    expect(id).toBe('c:\\program files\\tencent\\wechat\\weChatAppEx.exe'.toLowerCase());
+    expect(ConsentStore.appId({ exePath: '/usr/bin/Foo', app: 'x' }, 'linux')).toBe('/usr/bin/Foo');
+    expect(ConsentStore.appId({ app: 'gedit' }, 'linux')).toBe('app:gedit');
+    s.set(id, { decision: 'allow', app: 'WeChatAppEx.exe', exePath: 'C:/Program Files/Tencent/WeChat/WeChatAppEx.exe' });
+    expect(s.get(id)?.decision).toBe('allow');
+    expect(s.remove('wechatappex.exe')).toEqual([id]);
+    expect(s.get(id)).toBeNull();
+  });
+
+  it('a damaged file never grants anything', () => {
+    const p = join(mkdtempSync(join(tmpdir(), 'sl-cs-')), 'consent.json');
+    writeFileSync(p, '{ not json');
+    expect(() => new ConsentStore(p).get('x')).toThrow(/Cannot read/);
   });
 });

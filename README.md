@@ -72,7 +72,7 @@ No OS lets a browser extension follow such launches: the new process is started 
 
 ## Desktop apps (experimental)
 
-The `desktop_*` tools drive one bound native window in the background: they read it, tap elements and set text through **accessibility actions**. They never take focus and never move the mouse. The core is platform-neutral (`src/native/protocol.ts`); a *host* talks to the OS:
+The `desktop_*` tools drive bound native windows in the background: they read them, tap elements and set text through **accessibility actions**. They never take focus, never move the mouse, never type through the keyboard queue and never touch the clipboard. The core is platform-neutral (`src/native/protocol.ts`); a *host* talks to the OS:
 
 | OS | Host | Status |
 |---|---|---|
@@ -95,9 +95,15 @@ Linux notes:
 - **Accessibility must be on.** Qt/KDE and Chromium/Electron apps only publish their UI when desktop accessibility is enabled (`org.a11y.Status.IsEnabled`). `desktop_windows` tells the agent when it is off. Enable it in KDE System Settings > Accessibility, or with `busctl --user set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true`. Then restart the app.
 - **Wayland limits.** Clients cannot capture other windows, so `desktop_screenshot` is unavailable on Linux (use `desktop_snapshot`). Covered and minimized windows need no special handling there: the lab shows AT-SPI actions on minimized or fully covered GTK and Chromium windows take effect within ~50 ms and never activate them.
 
-Workflow: `desktop_windows` → `desktop_bind` (exactly one window) → `desktop_snapshot` → `desktop_click` / `desktop_type` → `desktop_snapshot`.
+Workflow: `desktop_windows` → `desktop_bind` (one window or a group) → `desktop_snapshot` → `desktop_click` / `desktop_type` → `desktop_snapshot`.
 
 Rules:
+
+- **You decide which apps.** The first time an agent session binds a window of an app, you are asked on your own screen, never through the chat: a small prompt in the bottom-right corner on Windows, a desktop notification on Linux. Neither takes your focus. Answer *Allow* (this agent session) or *Deny*; tick *Remember my choice* to make it permanent. No answer within 2 minutes means no, and nothing is saved. Remembered choices are keyed by the exact executable path, so no other program inherits them. `sidelane consent` lists them, and `sidelane consent revoke <exe>` forgets one. A revocation to "always deny" applies to the very next action, even on windows already bound. Agents cannot answer these prompts: windows of the helper are never listed or bindable. (A WeChat mini-program runs in `WeChatAppEx.exe`, so allowing one allows all mini-programs.)
+- **One window, one agent.** All agent sessions on a desktop share one **desktop service**, started on first use outside the agent's terminal, so closing a terminal cannot kill it. It hands out a window to one session at a time; the others see "in use by another agent session". It owns the single helper, so ghost mode, previews and input monitoring have one owner. When a session goes away (exit, crash, kill) its windows are given back at once, and the service exits a minute after the last session.
+- **You or another program touched it.** The Windows helper watches raw keyboard and mouse input (key presses, button presses and wheel only, not mere pointer movement). It tells physical devices (you) apart from software-injected input (another program; DeepSeek Harness computer use is recognized by its tag). If the window got input after the agent's last snapshot, the next action is refused and the window's refs are reset, so the agent must look again first.
+- **Admin windows are not operated.** Windows of elevated programs are marked and refused.
+- **Live preview.** While a hidden window is being kept working invisibly (below), a small preview in the bottom-right corner shows it live. *Show* gives it back to you at once (the agent pauses); *×* hides the preview. The preview takes no focus and is excluded from screen capture. Turn it off with `"desktop": {"preview": false}`.
 
 - **Window identity.** Only bound windows are touched, either one or a group (`desktop_bind {add:true}`, slots A, B, ...). Each is identified by an id that is never reused while the window lives (HWND / AT-SPI object path) plus the process. Window chrome (close/minimize) is never exposed.
 - **Hidden windows work.** A window can be covered, minimized or behind a fullscreen app, and needs no focus. Chromium-based apps on Windows stop rendering such windows and throttle their timers, so taps would lag or get lost. The Windows host therefore keeps a bound window working in **ghost mode** while the agent acts: alpha 1/255 and click-through (invisible, the mouse passes through), topmost without activation, and restored without activation if it was minimized. 20 s after the last action, or on unbind or exit, it gets back its exact previous state: style, z-order, minimized. If you bring it to the front yourself (taskbar, Alt+Tab), it becomes visible immediately and the agent pauses. Ghost state is persisted, so even a crashed helper's successor restores it. Measured in `GhostLab.cs`: minimized 0 fps and `hidden`; ghosted 60 fps and `visible`, taps work.
@@ -105,7 +111,23 @@ Rules:
 - **Focus check.** Every action reports a verified focus check. If focus were ever taken, it is restored and the binding stops.
 - **Final submission is yours.** Filling fields and per-section save/confirm buttons need no confirmation. The **final submission of a whole form** (投递简历 / 提交申请 / Apply now ...) is refused outright, reserved for the user (`policy.reserved`).
 
+On Windows, Smart App Control (if turned on) refuses to run the locally compiled helper; the desktop tools then say so.
+
 On Windows the core loads `sidelane-windows` automatically when it is installed globally. Alternatively, point `"nativeHost"` in `~/.sidelane/config.json` (or `SIDELANE_NATIVE_HOST`) to its `dist/index.js`. A host for another platform is any module exporting `createHost()` (see `NativeHostModule`).
+
+### Next to other computer-use tools
+
+DeepSeek Harness 0.3 ships its own computer use (`cua`, on by default). Its "level 4, no interruption" route uses UI Automation patterns and posted mouse and keyboard messages. Sidelane's A/B lab ([`sidelane-windows/native/win/lab/ab`](https://github.com/imBlanker/sidelane-windows/tree/main/native/win/lab/ab)) runs both tools on the same Chromium page on an invisible desktop and counts how often the target window gets activated:
+
+| Action (Chromium page) | Sidelane | DeepSeek Harness cua 0.3.0-rc.3 |
+|---|---|---|
+| press a `<button>` | works, not activated | `invoke`: works, **activated**; `click`: works, **activated** |
+| press an `onclick` `<div>` | works, not activated | `invoke`: works, **activated**; `click`: works, **activated** |
+| fill an `<input>` | works, not activated | `setValue`: works, **activated**; `click` + `typeText`: works, **activated** |
+
+DeepSeek Harness's own results reported `foregroundChanged: null` in each of these cases. Its Windows provider also scrolls with the system mouse (moving your pointer), pastes through your clipboard, and has no handling for fully covered or minimized Chromium windows (they stop rendering). It has no Linux provider.
+
+If both tools are available to an agent, keep one window to one tool. Sidelane's instructions say so, and the input monitor reports another program's input on a bound window.
 
 ## Safety model
 
@@ -166,7 +188,7 @@ The badge shows **ON** when the agent's server is running and connected.
 | `browser_tabs` | List / new / select / close agent tabs |
 | `browser_back`, `browser_close` | Navigate back, close the agent window (and its popups) |
 | `browser_request_handoff` | Ask the user to take over (notification with a *Take over* button) |
-| `desktop_windows`, `desktop_bind`, `desktop_unbind` | Find and bind exactly one native window (Linux, Windows) |
+| `desktop_windows`, `desktop_bind`, `desktop_unbind` | Find and bind native windows, one or a group (Linux, Windows); the first bind of an app asks you |
 | `desktop_snapshot`, `desktop_screenshot` | Read / capture the bound window in the background |
 | `desktop_click`, `desktop_type` | Tap / set text in the background (no focus, no mouse) |
 | `browser_wait_for_control` | Wait until the user hands back; returns their note + what changed |
@@ -180,6 +202,11 @@ The badge shows **ON** when the agent's server is running and connected.
   "port": 47821,
   "token": "…generated…",
   "extensionIds": [],               // optional: pin the allowed extension ID(s)
+  "desktop": {
+    "consent": "ask",                // "ask" (default) | "allow": never ask - only for unattended test machines
+    "consentTimeoutMs": 120000,      // no answer = refused, nothing saved
+    "preview": true                  // live preview of windows kept working invisibly (Windows)
+  },
   "policy": {
     "conflict": { "mode": "pause", "waitMs": 15000, "siteGroups": [["taobao.com", "tmall.com"]] },
     "reserved": { "enabled": true, "patterns": ["投递", "(提交|确认)(简历|申请|报名)"] },  // final submissions: never done by the agent
