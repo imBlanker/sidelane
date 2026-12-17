@@ -1,0 +1,14 @@
+<!doctype html>
+<meta charset="utf-8">
+<div id="editor" contenteditable="true"></div>
+<script>
+  const field = document.querySelector('#editor');
+  const state = { name: location.search.slice(1), blurs: 0, starts: 0, ends: 0 };
+  window.addEventListener('blur', () => state.blurs++);
+  field.addEventListener('compositionstart', () => state.starts++);
+  field.addEventListener('compositionend', () => state.ends++);
+  field.focus();
+  setInterval(() => {
+    document.title = 'IME-LAB ' + JSON.stringify({ ...state, focus: document.hasFocus(), text: field.textContent });
+  }, 50);
+</script>

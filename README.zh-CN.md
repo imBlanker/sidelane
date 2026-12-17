@@ -103,6 +103,8 @@ Sidelane 在合适的那一层把问题拆开：**隔离"视图和输入"，共�
 
 Linux 上的实验命令：`native/linux/lab/focus_lab.sh` 逐项探测；`native/linux/lab/lab_env.sh npx vitest run --config vitest.e2e.config.ts test/e2e/linux-desktop.test.ts` 做端到端测试。需要 KDE 的 `kwin_wayland` 和 Chromium。
 
+**中文输入法实验（不是桌面工具）。** 窗口没失焦，不代表正在拼的字没被打断。运行 `bash native/linux/lab/ime_lab.sh baseline`，再把最后一个参数分别换成 `shared` 和 `isolated`。每轮都使用独立的 KWin、D-Bus、Fcitx5/Rime 和两个临时 Chromium 配置。前台打出 `ni`，等后台输入，再打 `hao` 并按空格。共用 Fcitx 时实测得到「ni好」（实验以非零状态退出）；后台使用独立 GTK 输入上下文时，前台得到「你好」，后台得到「sidelane测试」。需要 Xwayland、python-xlib、Fcitx5 及其 GTK 模块、带拼音方案的 Rime。实验不改用户的输入法，也不代表已支持给任意 Electron 应用打字。
+
 **Linux 上的注意事项：**
 
 - **必须开启辅助功能。** Qt/KDE 和 Chromium/Electron 应用只有在桌面辅助功能开启（`org.a11y.Status.IsEnabled`）时才会公开界面；未开启时，`desktop_windows` 会提示 Agent。开启方法二选一，开启后要重启需要操作的应用：

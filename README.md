@@ -104,6 +104,8 @@ The channels are chosen by experiment, not by documentation. Each OS has a focus
 
 Run the Linux lab: `native/linux/lab/focus_lab.sh` (probes) and `native/linux/lab/lab_env.sh npx vitest run --config vitest.e2e.config.ts test/e2e/linux-desktop.test.ts` (end to end). It needs KDE's `kwin_wayland` and Chromium.
 
+**Input-method lab (not a desktop tool).** On KDE/Xwayland, a window can keep focus but lose a half-typed Chinese word. Run `bash native/linux/lab/ime_lab.sh baseline`, then `shared` and `isolated` instead of `baseline`. Each run uses a private KWin, D-Bus, Fcitx5/Rime and two disposable Chromium profiles. The foreground types `ni`, pauses while the background types, then completes `hao`. With shared Fcitx the test reproduced `ni好` instead of `你好` (nonzero exit); with a separate GTK input context the foreground kept `你好` and the background got `sidelane测试`. This experiment needs Xwayland, python-xlib, Fcitx5 with its GTK module, and Rime with Pinyin. It does not enable typing in arbitrary Electron apps or change your IME.
+
 Linux notes:
 
 - **Accessibility must be on.** Qt/KDE and Chromium/Electron apps only publish their UI when desktop accessibility is enabled (`org.a11y.Status.IsEnabled`). `desktop_windows` tells the agent when it is off. Enable it in KDE System Settings > Accessibility, or with `busctl --user set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true`. Then restart the app.
