@@ -1,5 +1,5 @@
 import type { Policy } from '../policy/policy.js';
-import { RESERVED_HINT, reservedReason, truncate } from '../policy/sensitive.js';
+import { checkFinalSubmission, truncate } from '../policy/sensitive.js';
 import { ConsentStore } from './consent.js';
 import { WINDOW_CONTROL_NAMES, type Guard, type NativeHost, type Renderable, type ScrollDetail, type ScrollOp, type WindowInfo } from './protocol.js';
 import { renderNative, type RefTarget } from './render.js';
@@ -456,14 +456,18 @@ export class DesktopSession {
     return [...head, '', text].join('\n');
   }
 
-  async click(ref: string, opts: { reason?: string } = {}): Promise<string> {
+  async click(ref: string, opts: { reason?: string; userInstruction?: string } = {}): Promise<string> {
     const { entry: t, b } = this.target(ref);
     if (t.editable) throw new DesktopError(`${ref} is a text field: use desktop_type to fill it (tapping it would only focus it).`);
     if (WINDOW_CONTROL_NAMES.test(t.name.trim()) && t.role === 'button') {
       throw new DesktopError('Refused: window controls (close/minimize/maximize) are never operated by the agent.');
     }
-    const reserved = reservedReason(this.policy.reserved, [t.label, t.name]);
-    if (reserved) throw new DesktopError(`Refused: ${reserved}. ${RESERVED_HINT}`);
+    let finalNote: string | null;
+    try {
+      finalNote = checkFinalSubmission(this.policy.reserved, [t.label, t.name], opts.userInstruction);
+    } catch (e) {
+      throw new DesktopError((e as Error).message);
+    }
     await this.checkStillAllowed(b);
     await this.verifyIdentity(b);
     const wait = await this.waitForUser(b);
@@ -472,7 +476,7 @@ export class DesktopSession {
     const r = await (await this.host()).click(b.info.id, t.path, { role: t.role, name: t.name }).catch(stale);
     const ok = await this.checkGuard(r.guard);
     await this.sleep(600); // let the app react before the agent looks again
-    return [...wait, ...notes, `Tapped ${truncate(t.label || ref, 60)} in ${b.slot}${opts.reason ? ` (${opts.reason})` : ''}. ${ok}`, 'Take a new desktop_snapshot to see the result.'].join('\n');
+    return [...wait, ...notes, ...(finalNote ? [finalNote] : []), `Tapped ${truncate(t.label || ref, 60)} in ${b.slot}${opts.reason ? ` (${opts.reason})` : ''}. ${ok}`, 'Take a new desktop_snapshot to see the result.'].join('\n');
   }
 
   async type(ref: string, text: string): Promise<string> {

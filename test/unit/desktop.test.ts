@@ -238,11 +238,11 @@ describe('DesktopSession', () => {
     expect(host.calls.find((c) => c.cmd === 'setValue')!.args).toEqual(['42', '1.1.3', 'AI智能体开发工程师', { role: 'textbox' }]);
   });
 
-  it('refuses the final submission, read-only pickers, password fields, text-field taps and window controls', async () => {
+  it('asks before a final submission; refuses read-only pickers, password fields, text-field taps and window controls', async () => {
     const { host, d } = setup();
     await d.bind('粤就业');
     const snap = await d.snapshot();
-    await expect(d.click(refOf(snap, /text "投递简历" \[ref=(w\d+)\]/))).rejects.toThrow(/reserved for the user personally/);
+    await expect(d.click(refOf(snap, /text "投递简历" \[ref=(w\d+)\]/))).rejects.toThrow(/Not done: .*user's decision.*ask them/s);
     await expect(d.type(refOf(snap, /textbox "期望职位"[^\n]*\[ref=(w\d+)\]/), 'x')).rejects.toThrow(/read-only/);
     await expect(d.type(refOf(snap, /\[password\] \[ref=(w\d+)\]/), 'x')).rejects.toThrow(/password/);
     await expect(d.click(refOf(snap, /textbox "职位名称"[^\n]*\[ref=(w\d+)\]/))).rejects.toThrow(/use desktop_type/);
@@ -514,5 +514,49 @@ describe('DesktopSession: background scrolling and pickers', () => {
     host.activityOf['42'] = { userMsAgo: 500, programMsAgo: null, program: null };
     await expect(d.pick(refOf(snap, /text "选择" \[ref=(w\d+)\]/))).rejects.toThrow(/refs were reset/);
     expect(host.scrolls).toHaveLength(0);
+  });
+});
+
+describe('final submission: the user decides in the conversation', () => {
+  it('without the user\'s words: nothing is done and the agent is told to ask', async () => {
+    const { host, d } = setup();
+    await d.bind('粤就业');
+    const snap = await d.snapshot();
+    const submit = refOf(snap, /text "投递简历" \[ref=(w\d+)\]/);
+    await expect(d.click(submit)).rejects.toThrow(/ask them .*wait/s);
+    await expect(d.click(submit, { userInstruction: ' ' })).rejects.toThrow(/Not done/);
+    expect(host.calls.some((c) => c.cmd === 'click')).toBe(false);
+  });
+
+  it("with the user's explicit words: submitted, and their words are reported back", async () => {
+    const { host, d } = setup();
+    await d.bind('粤就业');
+    const snap = await d.snapshot();
+    const r = await d.click(refOf(snap, /text "投递简历" \[ref=(w\d+)\]/), { userInstruction: '填好了就直接投递简历' });
+    expect(r).toMatch(/Final submission done on the user's instruction: "填好了就直接投递简历"/);
+    expect(host.calls.filter((c) => c.cmd === 'click')).toHaveLength(1);
+  });
+
+  it('mode "refuse" keeps the old rule: never, whatever the agent passes', async () => {
+    const host = new FakeHost();
+    host.answers = ['allow-once'];
+    const d = new DesktopSession(async () => host, mergePolicy({ reserved: { mode: 'refuse' } }), {
+      sleep: async () => {},
+      consent: { mode: 'allow', timeoutMs: 1000, store: null },
+    });
+    await d.bind('粤就业');
+    const snap = await d.snapshot();
+    await expect(d.click(refOf(snap, /text "投递简历" \[ref=(w\d+)\]/), { userInstruction: '投吧' })).rejects.toThrow(/reserved for the user personally/);
+  });
+
+  it('per-section save is never affected', async () => {
+    const { d } = setup();
+    await d.bind('粤就业');
+    const snap = await d.snapshot();
+    expect(await d.click(refOf(snap, /text "保存" \[ref=(w\d+)\]/))).toMatch(/Tapped 保存/);
+  });
+
+  it('an unknown mode is a config error', () => {
+    expect(() => mergePolicy({ reserved: { mode: 'sometimes' as never } })).toThrow(/ask-user \| refuse/);
   });
 });

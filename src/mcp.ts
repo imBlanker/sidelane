@@ -11,6 +11,14 @@ const REASON = z
   .optional()
   .describe('Why you are doing this. Shown to the user if the action needs their confirmation.');
 
+const USER_INSTRUCTION = z
+  .string()
+  .optional()
+  .describe(
+    "Only for the FINAL submission of a whole form: the user's own words in this conversation that tell you to " +
+      'submit it (quote them). Never invent or paraphrase this; if the user has not said it, ask them first.',
+  );
+
 function text(t: string): CallToolResult {
   return { content: [{ type: 'text', text: t }] };
 }
@@ -58,8 +66,10 @@ Desktop apps (Windows, Linux; e.g. WeChat mini-programs such as 粤就业): desk
 Always:
 - Pay, order, transfer, anything on payment pages: the user is asked to confirm and the call waits. If
   they decline, do not retry.
-- The FINAL submission of a whole form/application (e.g. 投递简历, 提交申请) is the user's: never click
-  it; tell them when everything is ready. Filling fields and per-section save/confirm are fine.
+- The FINAL submission of a whole form/application (e.g. 投递简历, 提交申请) happens only if the user explicitly
+  told you in this conversation to submit it: then pass their exact words as userInstruction. If they did not
+  say so, ask them (what, where) and wait - never decide yourself or assume it from earlier tasks or a
+  "keep going" mode. Filling fields and per-section save/confirm are fine.
 - Only the user enters passwords and verification codes, and answers sign-in, permission and Sidelane
   prompts.
 - Ask first before sending messages to other people, deleting their data, uploading files or sharing
@@ -127,9 +137,10 @@ export function createMcpServer(session: BrowserSession, version: string, deskto
       title: 'Click',
       description:
         'Click an element by ref. Fails if the element is covered by an overlay unless force=true. Sensitive clicks require user confirmation.',
-      inputSchema: { ref: REF, reason: REASON, force: z.boolean().optional() },
+      inputSchema: { ref: REF, reason: REASON, force: z.boolean().optional(), userInstruction: USER_INSTRUCTION },
     },
-    ({ ref, reason, force }, extra) => guarded(async () => action(await session.click(ref, { reason, force }, extra.signal))),
+    ({ ref, reason, force, userInstruction }, extra) =>
+      guarded(async () => action(await session.click(ref, { reason, force, userInstruction }, extra.signal))),
   );
 
   server.registerTool(
@@ -155,9 +166,10 @@ export function createMcpServer(session: BrowserSession, version: string, deskto
     {
       title: 'Select option',
       description: 'Choose an option of a native <select> element (by value or visible text).',
-      inputSchema: { ref: REF, option: z.string(), reason: REASON },
+      inputSchema: { ref: REF, option: z.string(), reason: REASON, userInstruction: USER_INSTRUCTION },
     },
-    ({ ref, option, reason }, extra) => guarded(async () => action(await session.selectOption(ref, option, { reason }, extra.signal))),
+    ({ ref, option, reason, userInstruction }, extra) =>
+      guarded(async () => action(await session.selectOption(ref, option, { reason, userInstruction }, extra.signal))),
   );
 
   server.registerTool(
@@ -230,9 +242,11 @@ export function createMcpServer(session: BrowserSession, version: string, deskto
         dx: z.number().int().min(-5000).max(5000).optional(),
         dy: z.number().int().min(-5000).max(5000).optional(),
         reason: REASON,
+        userInstruction: USER_INSTRUCTION,
       },
     },
-    ({ from, to, dx, dy, reason }, extra) => guarded(async () => action(await session.drag(from, { ref: to, dx, dy }, { reason }, extra.signal))),
+    ({ from, to, dx, dy, reason, userInstruction }, extra) =>
+      guarded(async () => action(await session.drag(from, { ref: to, dx, dy }, { reason, userInstruction }, extra.signal))),
   );
 
   server.registerTool(
@@ -381,10 +395,10 @@ function registerDesktopTools(server: McpServer, desktop: DesktopSession): void 
       title: 'Tap',
       description:
         'Tap an element of the bound window by ref, in the background (no focus, no mouse). Per-section save/confirm is ' +
-        'allowed; the final submission of a whole form is refused (reserved for the user).',
-      inputSchema: { ref: WREF, reason: z.string().optional() },
+        'allowed; the final submission of a whole form needs the user\'s explicit instruction (userInstruction).',
+      inputSchema: { ref: WREF, reason: z.string().optional(), userInstruction: USER_INSTRUCTION },
     },
-    ({ ref, reason }) => guarded(async () => text(await desktop.click(ref, { reason }))),
+    ({ ref, reason, userInstruction }) => guarded(async () => text(await desktop.click(ref, { reason, userInstruction }))),
   );
 
   server.registerTool(

@@ -29,12 +29,15 @@ export interface ConfirmPolicy {
 }
 
 /**
- * Actions reserved for the user personally: the agent never performs them, not even after a
- * confirmation. Default: the FINAL submission of a whole form/application ("投递简历", "提交申请").
- * Per-section "保存 / 确定 / 提交" inside a form are NOT reserved and need no confirmation.
+ * The FINAL submission of a whole form/application ("投递简历", "提交申请"). Per-section
+ * "保存 / 确定 / 提交" inside a form are not matched and need nothing.
+ * mode "ask-user" (default): the user decides in the conversation - the agent may submit only with the
+ * user's explicit words (passed as userInstruction); without them it must ask the user and wait.
+ * mode "refuse": never (the user always submits personally).
  */
 export interface ReservedPolicy {
   enabled: boolean;
+  mode: 'ask-user' | 'refuse';
   /** Regex sources (case-insensitive) matched against the target element's name. */
   patterns: string[];
 }
@@ -84,6 +87,7 @@ export const DEFAULT_POLICY: Policy = {
   },
   reserved: {
     enabled: true,
+    mode: 'ask-user',
     patterns: [
       // Chinese: sending the whole application / resume / registration out
       '投递',
@@ -107,6 +111,9 @@ export function mergePolicy(raw: DeepPartial<Policy> | undefined): Policy {
     confirm: { ...DEFAULT_POLICY.confirm, ...(raw?.confirm ?? {}) },
     reserved: { ...DEFAULT_POLICY.reserved, ...(raw?.reserved ?? {}) },
   };
+  if (!['ask-user', 'refuse'].includes(p.reserved.mode)) {
+    throw new Error(`policy.reserved.mode must be ask-user | refuse, got ${JSON.stringify(p.reserved.mode)}`);
+  }
   if (!['pause', 'warn', 'ignore'].includes(p.conflict.mode)) {
     throw new Error(`policy.conflict.mode must be pause | warn | ignore, got ${JSON.stringify(p.conflict.mode)}`);
   }

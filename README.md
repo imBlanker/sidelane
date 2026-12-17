@@ -123,7 +123,7 @@ Rules:
 - **Hidden windows work.** A window can be covered, minimized or behind a fullscreen app, and needs no focus. Chromium-based apps on Windows stop rendering such windows and throttle their timers, so taps would lag or get lost. The Windows host therefore keeps a bound window working in **ghost mode** while the agent acts: alpha 1/255 and click-through (invisible, the mouse passes through), topmost without activation, and restored without activation if it was minimized. 20 s after the last action, or on unbind or exit, it gets back its exact previous state: style, z-order, minimized. If you bring it to the front yourself (taskbar, Alt+Tab), it becomes visible immediately and the agent pauses. Ghost state is persisted, so even a crashed helper's successor restores it. Measured in `GhostLab.cs`: minimized 0 fps and `hidden`; ghosted 60 fps and `visible`, taps work.
 - **Conflict pause.** Actions wait while you are using that window.
 - **Focus check.** Every action reports a verified focus check. If focus were ever taken, it is restored and the binding stops.
-- **Final submission is yours.** Filling fields and per-section save/confirm buttons need no confirmation. The **final submission of a whole form** (投递简历 / 提交申请 / Apply now ...) is refused outright, reserved for the user (`policy.reserved`).
+- **Final submission: you decide, in the conversation.** Filling fields and per-section save/confirm buttons need no confirmation. For the **final submission of a whole form** (投递简历 / 提交申请 / Apply now ...), Sidelane does not decide. The agent may press it only if you told it to in the conversation, and it must pass your exact words (`userInstruction`), which are echoed in the result. If you did not say so, the tool stops and tells the agent to ask you and wait. It must not infer permission from earlier tasks or a keep-going mode. To make the agent never submit, set `policy.reserved.mode` to `"refuse"`. Payments and orders keep their own confirmation popup either way.
 
 **Scrolling and pickers on desktop windows.** A real mouse wheel or touchpad cannot drive a background window: Chromium accepts a wheel message only if the window really is under the pointer (`RerouteMouseWheel`), which a covered, minimized or ghosted window never is. `desktop_scroll` and `desktop_pick` therefore scroll through accessibility: IAccessible2 `scrollTo` / `scrollToPoint` on Windows, AT-SPI `Component.scroll_to` / `scroll_to_point` on Linux. The app scrolls its own containers, so no pointer moves and no focus changes. Measured in `sidelane-windows/native/win/lab/WheelLab.cs`:
 
@@ -238,7 +238,7 @@ The badge shows **ON** when the Sidelane service is running and connected, or **
   },
   "policy": {
     "conflict": { "mode": "pause", "waitMs": 15000, "siteGroups": [["taobao.com", "tmall.com"]] },
-    "reserved": { "enabled": true, "patterns": ["投递", "(提交|确认)(简历|申请|报名)"] },  // final submissions: never done by the agent
+    "reserved": { "enabled": true, "mode": "ask-user", "patterns": ["投递", "(提交|确认)(简历|申请|报名)"] },  // final submissions: only on your explicit instruction ("refuse": never)
     "confirm": {
       "enabled": true,
       "timeoutMs": 120000,

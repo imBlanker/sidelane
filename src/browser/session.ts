@@ -14,7 +14,7 @@ import type {
 } from '../protocol.js';
 import { HUMAN_CONTROL_MSG, describeAdoption, diffTabs } from './control.js';
 import type { Policy } from '../policy/policy.js';
-import { assessSensitivity, normalizeName, RESERVED_HINT, reservedReason, truncate } from '../policy/sensitive.js';
+import { assessSensitivity, checkFinalSubmission, normalizeName, truncate } from '../policy/sensitive.js';
 import { conflictReason } from '../policy/conflict.js';
 import { hostOfUrl, sameSite, siteOf } from '../policy/site.js';
 import { keyDef, keyEvents } from './keys.js';
@@ -307,18 +307,24 @@ export class BrowserSession {
     target: { names: string[]; isPassword?: boolean; label: string },
     reason: string | undefined,
     signal: AbortSignal | undefined,
+    userInstruction?: string,
   ): Promise<string | null> {
+    let finalNote: string | null = null;
     if (action === 'click' || action === 'select' || action === 'key') {
-      const reserved = reservedReason(this.policy.reserved, target.names);
-      if (reserved) throw new SidelaneError(`Refused: ${reserved}. ${RESERVED_HINT}`);
+      try {
+        finalNote = checkFinalSubmission(this.policy.reserved, target.names, userInstruction);
+      } catch (e) {
+        throw new SidelaneError((e as Error).message);
+      }
     }
+    // Payments etc. keep their own confirmation, also when this is a final submission the user asked for.
     const verdict = assessSensitivity(this.policy.confirm, {
       action,
       url: tab.url,
       names: target.names,
       isPassword: target.isPassword,
     });
-    if (!verdict.sensitive) return null;
+    if (!verdict.sensitive) return finalNote;
     const approved = await this.requestConfirmation(
       { action, target: target.label, url: tab.url, reason, why: verdict.why ?? 'sensitive action' },
       signal,
@@ -329,7 +335,7 @@ export class BrowserSession {
           'Do not retry without asking the user.',
       );
     }
-    return `User approved: ${verdict.why}.`;
+    return [finalNote, `User approved: ${verdict.why}.`].filter(Boolean).join(' ');
   }
 
   private async pageSummary(tabId: number): Promise<string> {
@@ -604,14 +610,14 @@ export class BrowserSession {
     return `${head.join('\n')}\n\n${snap.text}`;
   }
 
-  async click(ref: string, opts: { reason?: string; force?: boolean } = {}, signal?: AbortSignal): Promise<ActionResult> {
+  async click(ref: string, opts: { reason?: string; force?: boolean; userInstruction?: string } = {}, signal?: AbortSignal): Promise<ActionResult> {
     const warnings: string[] = [];
     const tab = await this.actTab();
     this.assertNoDialog(tab.tabId);
     const id = await this.resolveNode(tab.tabId, ref);
     await this.guardConflict(tab, warnings);
     const target = await this.targetNames(tab.tabId, id);
-    const approval = await this.guardSensitive(tab, 'click', target, opts.reason, signal);
+    const approval = await this.guardSensitive(tab, 'click', target, opts.reason, signal, opts.userInstruction);
     if (approval) warnings.push(approval);
 
     const p = await this.centerOf(tab.tabId, id);
@@ -691,14 +697,14 @@ export class BrowserSession {
     return { text: `Typed into ${target.label || ref}. Field value now: ${shown}${outcome}`, warnings };
   }
 
-  async selectOption(ref: string, option: string, opts: { reason?: string } = {}, signal?: AbortSignal): Promise<ActionResult> {
+  async selectOption(ref: string, option: string, opts: { reason?: string; userInstruction?: string } = {}, signal?: AbortSignal): Promise<ActionResult> {
     const warnings: string[] = [];
     const tab = await this.actTab();
     this.assertNoDialog(tab.tabId);
     const id = await this.resolveNode(tab.tabId, ref);
     await this.guardConflict(tab, warnings);
     const target = await this.targetNames(tab.tabId, id);
-    const approval = await this.guardSensitive(tab, 'select', { names: [...target.names, option], label: target.label }, opts.reason, signal);
+    const approval = await this.guardSensitive(tab, 'select', { names: [...target.names, option], label: target.label }, opts.reason, signal, opts.userInstruction);
     if (approval) warnings.push(approval);
     const r = await this.callOn<{ ok: boolean; error?: string; text?: string; options?: string[] }>(
       tab.tabId,
@@ -824,7 +830,7 @@ export class BrowserSession {
   async drag(
     from: string,
     to: { ref?: string; dx?: number; dy?: number },
-    opts: { reason?: string } = {},
+    opts: { reason?: string; userInstruction?: string } = {},
     signal?: AbortSignal,
   ): Promise<ActionResult> {
     const warnings: string[] = [];
@@ -836,7 +842,7 @@ export class BrowserSession {
     if (target.names.some((n) => CAPTCHA_NAMES.test(n)) || CAPTCHA_NAMES.test(tab.title)) {
       throw new SidelaneError('Refused: this looks like a captcha / verification slider. Those are for the user: call browser_request_handoff.');
     }
-    const approval = await this.guardSensitive(tab, 'click', target, opts.reason, signal);
+    const approval = await this.guardSensitive(tab, 'click', target, opts.reason, signal, opts.userInstruction);
     if (approval) warnings.push(approval);
     const a = await this.centerOf(tab.tabId, id);
     const b = to.ref ? await this.centerOf(tab.tabId, await this.resolveNode(tab.tabId, to.ref)) : { x: a.x + (to.dx ?? 0), y: a.y + (to.dy ?? 0) };
