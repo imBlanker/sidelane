@@ -34,8 +34,9 @@ log = os.path.join(os.environ.get("SIDELANE_LAB_WORK", "/tmp"), "notifications.l
 state = {"next": 1}
 
 
-def emit(conn, name, args):
-    conn.emit_signal(None, PATH, IFACE, name, args)
+def emit(conn, sender, name, args):
+    # Like Plasma, require the Notify sender to stay connected: a separate listener must not work.
+    conn.emit_signal(sender, PATH, IFACE, name, args)
     return False
 
 
@@ -51,12 +52,16 @@ def on_call(conn, sender, path, iface, method, params, inv):
             print(f"fake_notifyd: cannot write {log}: {e}", file=sys.stderr, flush=True)
         inv.return_value(GLib.Variant("(u)", (nid,)))
         if answer != "none" and answer in actions[0::2]:
-            GLib.timeout_add(300, emit, conn, "ActionInvoked", GLib.Variant("(us)", (nid, answer)))
-            GLib.timeout_add(350, emit, conn, "NotificationClosed", GLib.Variant("(uu)", (nid, 2)))
+            # Unrelated and unknown actions must not grant access.
+            GLib.timeout_add(100, emit, conn, sender, "ActionInvoked", GLib.Variant("(us)", (nid + 99, "allow-always")))
+            GLib.timeout_add(150, emit, conn, sender, "ActionInvoked", GLib.Variant("(us)", (nid, "unknown")))
+            GLib.timeout_add(300, emit, conn, sender, "ActionInvoked", GLib.Variant("(us)", (nid, answer)))
+        elif answer == "close":
+            GLib.timeout_add(200, emit, conn, sender, "NotificationClosed", GLib.Variant("(uu)", (nid, 2)))
     elif method == "CloseNotification":
         inv.return_value(None)
         (nid,) = params.unpack()
-        emit(conn, "NotificationClosed", GLib.Variant("(uu)", (nid, 3)))
+        emit(conn, sender, "NotificationClosed", GLib.Variant("(uu)", (nid, 3)))
     elif method == "GetCapabilities":
         inv.return_value(GLib.Variant("(as)", (["actions", "body"],)))
     else:

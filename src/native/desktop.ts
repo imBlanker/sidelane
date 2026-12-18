@@ -257,8 +257,8 @@ export class DesktopSession {
         throw new DesktopError(`The user declined to let you operate ${w.app} right now. Do not retry or work around it; ask the user in chat if needed.`);
       default:
         throw new DesktopError(
-          `The user did not answer the permission prompt for ${w.app} within ${secs}s (nothing was saved). Tell the user a ` +
-            `Sidelane prompt is waiting in the corner of their screen, then call desktop_bind again.`,
+          `The user did not answer the permission prompt for ${w.app} within ${secs}s (nothing was saved). ` +
+            `The prompt expired. Ask the user to watch the corner of their screen for a new notification before retrying desktop_bind.`,
         );
     }
   }

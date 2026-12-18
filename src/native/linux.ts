@@ -1,4 +1,4 @@
-import { execFile, spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { existsSync, readlinkSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { JsonLinesProcess } from './jsonl.js';
@@ -26,34 +26,18 @@ function exeOf(pid: number): string | undefined {
   }
 }
 
-/** GVariant text literal of a string (for gdbus call). */
-function gv(s: string): string {
-  return `'${s.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
-}
+const NOTIFY_HELPER = fileURLToPath(new URL('../../native/linux/sidelane_notify.py', import.meta.url));
 
 /** Notification bodies may be rendered as simple markup. */
 function plain(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-const NOTIFY = ['--session', '--dest', 'org.freedesktop.Notifications', '--object-path', '/org/freedesktop/Notifications'];
-
-function notifyArgs(summary: string, body: string, actions: string[], timeoutMs: number): string[] {
-  return [
-    'call', ...NOTIFY, '--method', 'org.freedesktop.Notifications.Notify',
-    gv('Sidelane'), '0', gv('dialog-question'), gv(summary), gv(body),
-    `[${actions.map(gv).join(', ')}]`, "{'urgency': <byte 2>, 'resident': <true>}", String(timeoutMs),
-  ];
-}
-
-/** The user's answer from one `gdbus monitor` line about our notification, if it is one. */
-export function signalDecision(line: string, id: string | null): ConsentDecision | null {
-  if (!id) return null;
-  const act = /ActionInvoked \(uint32 (\d+), '([^']*)'\)/.exec(line);
-  if (act && act[1] === id && ['allow-once', 'allow-always', 'deny-once'].includes(act[2])) return act[2] as ConsentDecision;
-  const closed = /NotificationClosed \(uint32 (\d+), uint32 (\d+)\)/.exec(line);
-  if (closed && closed[1] === id) return closed[2] === '1' ? 'timeout' : 'deny-once'; // 1 = expired
-  return null;
+/** Only a single explicit, recognized helper reply can grant consent. */
+export function notificationDecision(output: string): ConsentDecision {
+  const reply = output.trim();
+  if (reply === 'allow-once' || reply === 'allow-always' || reply === 'deny-once' || reply === 'timeout') return reply;
+  throw new Error('invalid desktop permission response');
 }
 
 /**
@@ -76,11 +60,11 @@ function desktopEnv(): NodeJS.ProcessEnv {
 export class LinuxHost implements NativeHost {
   readonly platform = 'linux-atspi';
 
-  private constructor(private readonly rpc: JsonLinesProcess) {}
+  private constructor(private readonly rpc: JsonLinesProcess, private readonly python: string) {}
 
   static async start(python = process.env.SIDELANE_PYTHON || 'python3'): Promise<LinuxHost> {
     try {
-      return new LinuxHost(await JsonLinesProcess.start(python, ['-u', ATSPI_HELPER], 'AT-SPI helper', { env: desktopEnv() }));
+      return new LinuxHost(await JsonLinesProcess.start(python, ['-u', ATSPI_HELPER], 'AT-SPI helper', { env: desktopEnv() }), python);
     } catch (e) {
       throw new Error(
         `${(e as Error).message}\nThe Linux desktop tools need python3 with PyGObject and at-spi2-core ` +
@@ -131,7 +115,7 @@ export class LinuxHost implements NativeHost {
    * notifications. Closing it counts as "not now"; no answer in time = refused, nothing saved.
    */
   askConsent(req: ConsentRequest): Promise<ConsentDecision> {
-    const zh = /^zh/i.test(process.env.LANG ?? process.env.LC_ALL ?? '');
+    const zh = /^zh/i.test(process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || '');
     const summary = zh ? 'Sidelane：允许 Agent 操作这个应用吗？' : 'Sidelane: allow the agent to operate this app?';
     const body = plain(
       [
@@ -147,47 +131,15 @@ export class LinuxHost implements NativeHost {
     const actions = zh
       ? ['allow-once', '允许（本次）', 'allow-always', '始终允许', 'deny-once', '拒绝']
       : ['allow-once', 'Allow (this session)', 'allow-always', 'Always allow', 'deny-once', 'Deny'];
-    return new Promise<ConsentDecision>((resolve, reject) => {
-      const mon = spawn('gdbus', ['monitor', ...NOTIFY], { stdio: ['ignore', 'pipe', 'ignore'] });
-      let id: string | null = null;
-      let done = false;
-      let buf = '';
-      const finish = (d: ConsentDecision | Error) => {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        mon.kill();
-        if (id && d === 'timeout') {
-          execFile('gdbus', ['call', ...NOTIFY, '--method', 'org.freedesktop.Notifications.CloseNotification', id], () => {});
-        }
-        if (d instanceof Error) reject(d);
-        else resolve(d);
-      };
-      const timer = setTimeout(() => finish('timeout'), req.timeoutMs);
-      mon.on('error', (e) => finish(new Error(`cannot ask the user: gdbus is missing (${e.message})`)));
-      let notified = false;
-      const notify = () => {
-        if (notified || done) return;
-        notified = true; // the monitor is listening: now it is safe to show the notification
-        execFile('gdbus', notifyArgs(summary, body, actions, req.timeoutMs), (err, stdout) => {
-          const m = /uint32 (\d+)/.exec(stdout ?? '');
-          if (err || !m) finish(new Error(`cannot ask the user: no desktop notification service (${err?.message ?? stdout})`));
-          else id = m[1];
-        });
-      };
-      setTimeout(notify, 500); // in case the monitor prints no banner
-      mon.stdout.setEncoding('utf8');
-      mon.stdout.on('data', (d: string) => {
-        buf += d;
-        notify();
-        let i: number;
-        while ((i = buf.indexOf('\n')) >= 0) {
-          const decision = signalDecision(buf.slice(0, i), id);
-          buf = buf.slice(i + 1);
-          if (decision) finish(decision);
-        }
-      });
-    });
+    // Keep the Notify sender alive until the user answers. A separate process per prompt also
+    // lets other sessions continue to use the shared AT-SPI helper during the wait.
+    return new Promise<string>((resolve, reject) => {
+      const child = execFile(this.python, [NOTIFY_HELPER], {
+        env: desktopEnv(), timeout: req.timeoutMs + 12_000, encoding: 'utf8',
+      }, (err, stdout) => err ? reject(err) : resolve(stdout));
+      child.stdin?.on('error', reject);
+      child.stdin?.end(JSON.stringify({ summary, body, actions, timeoutMs: req.timeoutMs }));
+    }).then(notificationDecision);
   }
 
   close(): void {

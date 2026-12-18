@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { INSTRUCTIONS } from '../../src/mcp.js';
-import { signalDecision } from '../../src/native/linux.js';
+import { notificationDecision } from '../../src/native/linux.js';
 import type { ActivityReport, NativeHost, Renderable, WindowInfo } from '../../src/native/protocol.js';
 import { RemoteBridge, RemoteHost, ServiceClient, SidelaneService, serviceAddress, type ServiceOptions } from '../../src/native/service.js';
 
@@ -197,14 +197,13 @@ describe('shared desktop service', () => {
 });
 
 describe('Linux consent notification', () => {
-  it('reads the answer to our notification only', () => {
-    const line = (s: string) => `/org/freedesktop/Notifications: org.freedesktop.Notifications.${s}`;
-    expect(signalDecision(line("ActionInvoked (uint32 7, 'allow-always')"), '7')).toBe('allow-always');
-    expect(signalDecision(line("ActionInvoked (uint32 8, 'allow-always')"), '7')).toBeNull();
-    expect(signalDecision(line("ActionInvoked (uint32 7, 'something-else')"), '7')).toBeNull();
-    expect(signalDecision(line('NotificationClosed (uint32 7, uint32 1)'), '7')).toBe('timeout');
-    expect(signalDecision(line('NotificationClosed (uint32 7, uint32 2)'), '7')).toBe('deny-once');
-    expect(signalDecision(line("ActionInvoked (uint32 7, 'allow-once')"), null)).toBeNull();
+  it('only accepts a single explicit response from the notification helper', () => {
+    for (const answer of ['allow-once', 'allow-always', 'deny-once', 'timeout']) {
+      expect(notificationDecision(answer + '\n')).toBe(answer);
+    }
+    for (const bad of ['', 'allow', 'unrecognized', 'allow-once\ndeny-once', 'deny-always']) {
+      expect(() => notificationDecision(bad)).toThrow(/invalid desktop permission response/);
+    }
   });
 });
 
