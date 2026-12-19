@@ -304,6 +304,10 @@ See the [design notes](docs/design.zh-CN.md) for the overall design.
 4. Android via ADB: virtual displays (`scrcpy --new-display`). Same user and same app data, so logins are shared and the main screen is untouched.
 5. Same-user virtual displays on Linux (headless Wayland compositors) for apps that must run off-screen; a "foreground lease" as the last resort.
 
+## Community
+
+[LINUX DO](https://linux.do/) · A community built on sincerity, kindness, solidarity, and professionalism.
+
 ## License
 
 MIT
