@@ -7,6 +7,10 @@ import { renderNative, type RefTarget } from './render.js';
 export interface DesktopOptions {
   /** An SSH session asks on its initiating desktop. No persistent grants or local fallback. */
   remotePrompt?: (req: ConsentRequest) => Promise<'allow-once' | 'deny-once' | 'timeout'>;
+  idleSwitch?: {
+    apps: readonly string[];
+    prepare: (source: WindowInfo, terminal: WindowInfo, recheck: () => Promise<void>, signal: AbortSignal) => Promise<void>;
+  };
   /** How long an action waits for the user to leave a bound window. */
   conflictWaitMs?: number;
   /** A window kept rendering invisibly is given back its previous state after this much inactivity. */
@@ -76,6 +80,8 @@ export class DesktopSession {
   private readonly consent: { mode: 'ask' | 'allow'; timeoutMs: number; store: ConsentStore | null };
   /** Apps the user allowed for this agent session only ("allow" without "remember"). */
   private readonly sessionGrants = new Set<string>();
+  private readonly idleSwitch: DesktopOptions['idleSwitch'];
+  private readonly closing = new AbortController();
   private readonly remotePrompt: DesktopOptions['remotePrompt'];
   private readonly pendingConsent = new Map<string, Promise<void>>();
 
@@ -89,6 +95,7 @@ export class DesktopSession {
     this.sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.now = opts.now ?? Date.now;
     this.remotePrompt = opts.remotePrompt;
+    this.idleSwitch = opts.remotePrompt ? opts.idleSwitch : undefined;
     this.consent = opts.consent ?? { mode: 'ask', timeoutMs: 120_000, store: null };
     this.setTimer =
       opts.setTimer ??
@@ -129,7 +136,7 @@ export class DesktopSession {
    * Bind a window. By default it replaces the group; with add=true it joins the group.
    * The title must match exactly, or uniquely contain the query.
    */
-  async bind(title: string, app?: string, opts: { add?: boolean; reason?: string; id?: string } = {}): Promise<string> {
+  async bind(title: string, app?: string, opts: { add?: boolean; reason?: string; id?: string; prepareBackground?: boolean } = {}): Promise<string> {
     const host = await this.host();
     // An id (from desktop_windows) picks one of several windows with the same title (e.g. QQ: all "QQ").
     const all = opts.id ? await host.windows() : await host.windows(title);
@@ -145,6 +152,11 @@ export class DesktopSession {
       );
     }
     let b = this.bound.get(pick.id);
+    const eligible = pick.exePath && this.idleSwitch?.apps.includes(pick.exePath);
+    if (opts.prepareBackground && (!eligible || b)) {
+      throw new DesktopError('Idle preparation requires a new SSH bind and an allowlisted executable. No focus change.');
+    }
+    let prepared = false;
     if (!b) {
       if (pick.heldBy) {
         throw new DesktopError(
@@ -160,7 +172,9 @@ export class DesktopSession {
         throw new DesktopError(/IN_USE/.test(e.message) ? e.message.replace(/^IN_USE: /, '') + ' Wait, or ask the user.' : e.message);
       });
       try {
-        await this.ensureConsent(pick, opts.reason);
+        const notice = 'SSH: 空闲 10 秒后可切至已有终端 / May switch to an existing Konsole after 10 idle seconds.';
+        await this.ensureConsent(pick, eligible ? notice + (opts.reason ? ' ' + opts.reason : '') : opts.reason);
+        if (opts.prepareBackground) prepared = await this.prepareBackground(host, pick);
       } catch (e) {
         await host.unlease?.(pick.id).catch(() => {});
         throw e;
@@ -179,8 +193,36 @@ export class DesktopSession {
     return [
       `Bound ${b.slot} = ${JSON.stringify(pick.title)} (${pick.app}, id=${pick.id}). Only bound windows are ever touched.`,
       `It does not need to be visible or focused: covered or minimized windows are kept working invisibly while you act, then restored. ${state}`.trim(),
+      ...(prepared ? ['Switched the idle remote desktop to Konsole. Take a fresh snapshot before input.'] : []),
       this.groupLine(),
     ].join('\n');
+  }
+
+  /** Only before publishing a fresh binding. Never move focus mid-action or revive a stale ref. */
+  private async prepareBackground(host: NativeHost, source: WindowInfo): Promise<boolean> {
+    const active = (await host.focusState()).activeWindowId;
+    if (!active) throw new DesktopError('Unknown foreground; cannot prepare background input.');
+    if (active !== source.id) return false;
+    const candidates = (wins: WindowInfo[]) => wins.filter(w => w.exePath === '/usr/bin/konsole' && !w.minimized);
+    const terminals = candidates(await host.windows());
+    const terminal = terminals[0];
+    if (terminals.length !== 1 || terminal.pid === source.pid || terminal.elevated || terminal.heldBy || this.bound.has(terminal.id)) {
+      throw new DesktopError('Need one unbound, visible Konsole on the remote desktop.');
+    }
+    const recheck = async () => {
+      const wins = await host.windows();
+      const same = (a: WindowInfo, b: WindowInfo) => a.id === b.id && a.pid === b.pid && a.exePath === b.exePath && !a.minimized && !a.elevated && !a.heldBy;
+      const targets = candidates(wins);
+      if (!wins.some(w => same(w, source) && w.title === source.title) || targets.length !== 1 || !same(targets[0], terminal)
+          || this.bound.has(terminal.id) || (await host.focusState()).activeWindowId !== source.id) {
+        throw new DesktopError('Window or foreground changed during idle preparation.');
+      }
+      if (this.consent.store?.get(ConsentStore.appId(source))?.decision === 'deny') throw this.denied(source);
+      this.closing.signal.throwIfAborted();
+    };
+    await this.idleSwitch!.prepare(source, terminal, recheck, this.closing.signal);
+    if ((await host.focusState()).activeWindowId !== terminal.id) throw new DesktopError('Cannot verify Konsole foreground. Take no further action.');
+    return true;
   }
 
   private groupLine(): string {
@@ -295,6 +337,7 @@ export class DesktopSession {
 
   /** Give every window back its previous state (call on shutdown). */
   async close(): Promise<void> {
+    this.closing.abort();
     await this.unbindAll().catch(() => {});
   }
 

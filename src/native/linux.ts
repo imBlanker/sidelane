@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, readlinkSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { JsonLinesProcess } from './jsonl.js';
@@ -44,13 +44,24 @@ export function notificationDecision(output: string): ConsentDecision {
  * The helper reaches AT-SPI through the session bus. MCP clients sometimes start servers with a minimal
  * environment (no DBUS_SESSION_BUS_ADDRESS): fall back to the systemd user bus of this user.
  */
-function desktopEnv(): NodeJS.ProcessEnv {
+export function desktopEnv(): NodeJS.ProcessEnv {
   const env = { ...process.env };
   const uid = process.getuid?.();
   if (uid !== undefined) {
     env.XDG_RUNTIME_DIR ||= `/run/user/${uid}`;
     if (!env.DBUS_SESSION_BUS_ADDRESS && existsSync(`${env.XDG_RUNTIME_DIR}/bus`)) {
       env.DBUS_SESSION_BUS_ADDRESS = `unix:path=${env.XDG_RUNTIME_DIR}/bus`;
+    }
+    // An SSH client starting the shared service has no graphical session environment.
+    // Import only display coordinates, never shell commands or another user's settings.
+    if (env.SSH_CONNECTION && !env.DISPLAY && !env.WAYLAND_DISPLAY && env.DBUS_SESSION_BUS_ADDRESS === `unix:path=/run/user/${uid}/bus`) {
+      try {
+        const lines = execFileSync('systemctl', ['--user', 'show-environment'], { env, encoding: 'utf8', timeout: 2500, stdio: ['ignore', 'pipe', 'ignore'] });
+        for (const line of lines.split('\n')) {
+          const m = /^(DISPLAY|XAUTHORITY|WAYLAND_DISPLAY)=([/:.a-zA-Z0-9_-]+)$/.exec(line);
+          if (m) env[m[1]] = m[2];
+        }
+      } catch { /* ordinary accessibility may work; the opt-in transport checks its prerequisites */ }
     }
   }
   return env;

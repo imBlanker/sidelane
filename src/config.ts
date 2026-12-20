@@ -14,9 +14,11 @@ export interface DesktopConfig {
   consentTimeoutMs: number;
   /** Show a live preview of windows kept working invisibly (Windows). */
   preview: boolean;
+  /** Exact Linux executables eligible for explicit SSH bind-time idle preparation. */
+  remoteIdleSwitch: string[];
 }
 
-export const DEFAULT_DESKTOP: DesktopConfig = { consent: 'ask', consentTimeoutMs: 120_000, preview: true };
+export const DEFAULT_DESKTOP: DesktopConfig = { consent: 'ask', consentTimeoutMs: 120_000, preview: true, remoteIdleSwitch: [] };
 
 export interface SidelaneConfig {
   port: number;
@@ -98,5 +100,8 @@ function parseDesktop(raw: unknown): DesktopConfig {
     consent: d.consent === 'allow' ? 'allow' : 'ask',
     consentTimeoutMs: Number.isFinite(timeout) && timeout >= 10_000 && timeout <= 600_000 ? timeout : DEFAULT_DESKTOP.consentTimeoutMs,
     preview: d.preview === false ? false : true,
+    remoteIdleSwitch: Array.isArray(d.remoteIdleSwitch)
+      ? d.remoteIdleSwitch.filter((s): s is string => typeof s === 'string' && s.startsWith('/') && !s.includes('\0'))
+      : [],
   };
 }

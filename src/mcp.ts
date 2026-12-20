@@ -55,6 +55,9 @@ Desktop apps (Windows, Linux; e.g. WeChat mini-programs such as 粤就业): desk
   the answer. If they refuse, do not retry. Admin apps and windows another agent uses cannot be bound.
 - Covered, minimized or fullscreen-hidden windows keep working invisibly (the user sees a small live
   preview) and are restored afterwards. Never ask the user to rearrange windows.
+- For requested SSH background typing only, desktop_bind {prepareBackground:true} can move an idle
+  allowlisted app behind an existing Konsole on KDE. Never use for reads. Take a fresh snapshot and use
+  the [internally focused] editor, never a nested text run. Do not switch focus by other means.
 - If the user is in the window, actions pause. If they (or another program) pressed keys or clicked in it
   after your snapshot, its refs are reset: snapshot again before acting.
 - One window, one tool: never also drive a bound window with another computer-use tool (e.g. DeepSeek
@@ -366,10 +369,11 @@ function registerDesktopTools(server: McpServer, desktop: DesktopSession): void 
         exe: z.string().optional().describe('Executable (Windows) or application name (Linux).'),
         add: z.boolean().optional().describe('Add to the bound group instead of replacing it.'),
         id: z.string().optional().describe('Window id from desktop_windows: picks one of several windows with the same title.'),
+        prepareBackground: z.boolean().optional().describe('New SSH bind for background input only: if foreground, switch to an existing Konsole after 10 idle seconds. Requires host opt-in.'),
         reason: z.string().optional().describe("What you want to do in this app, in the user's language; shown in the permission prompt."),
       },
     },
-    ({ title, exe, add, reason, id }) => guarded(async () => text(await desktop.bind(title, exe, { add, reason, id }))),
+    ({ title, exe, add, reason, id, prepareBackground }) => guarded(async () => text(await desktop.bind(title, exe, { add, reason, id, prepareBackground }))),
   );
 
   server.registerTool(
@@ -407,7 +411,7 @@ function registerDesktopTools(server: McpServer, desktop: DesktopSession): void 
     {
       title: 'Type',
       description: 'Set a bound field by ref. Replaces content via accessibility. Experimental Linux Xwayland: only ' +
-        'an empty, internally focused editor in an app the user launched with sidelane xwayland; 1–64 printable ' +
+        'an empty [internally focused] editor in an app the user launched with sidelane xwayland; 1–64 printable ' +
         'characters, one line. Never launch it for the user or retry partial input. Check a fresh snapshot before sending.',
       inputSchema: { ref: WREF, text: z.string() },
     },

@@ -23,6 +23,7 @@
     "extension",
     "native/linux/sidelane_atspi.py",
     "native/linux/sidelane_notify.py",
+    "native/linux/sidelane_idle.py",
     "native/linux/sidelane_xwayland.py",
     "README.md",
     "README.zh-CN.md",

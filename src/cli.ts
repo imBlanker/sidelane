@@ -9,6 +9,7 @@ import { BrowserSession } from './browser/session.js';
 import { configDir, loadConfig } from './config.js';
 import { join } from 'node:path';
 import { ConsentStore } from './native/consent.js';
+import { prepareIdleDesktop } from './native/idle-switch.js';
 import { DesktopSession } from './native/desktop.js';
 import { linuxChannel, windowsProxy } from './native/remote-consent.js';
 import { createNativeHost, remotePrompter, spawnDetached } from './native/hosts.js';
@@ -76,6 +77,8 @@ async function serve(remote = false): Promise<void> {
   const wire = remote ? linuxChannel(() => void shutdown()) : undefined;
   const desktop = new DesktopSession(getHost, config.policy, {
     remotePrompt: wire?.ask,
+    idleSwitch: wire && config.desktop.remoteIdleSwitch.length
+      ? { apps: config.desktop.remoteIdleSwitch, prepare: prepareIdleDesktop } : undefined,
     consent: { mode: config.desktop.consent, timeoutMs: config.desktop.consentTimeoutMs, store: new ConsentStore(join(home, 'consent.json')) },
   });
 
