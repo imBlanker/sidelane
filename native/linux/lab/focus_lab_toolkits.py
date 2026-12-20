@@ -107,11 +107,12 @@ def probe(label, win, user, phase):
         for rnd in (1, 2):
             if entry is not None:
                 want = f"张三{rnd}"
-                check("EditableText.set_text_contents", lambda: Atspi.EditableText.set_text_contents(entry.get_editable_text_iface(), want),
-                      lambda: text(entry) == want)
+                check("EditableText.set_text_contents",
+                      lambda want=want: Atspi.EditableText.set_text_contents(entry.get_editable_text_iface(), want),
+                      lambda want=want: text(entry) == want)
             if button is not None and label == "gtk3":
                 check("Action.do_action (button)", lambda: Atspi.Action.do_action(button.get_action_iface(), 0),
-                      lambda: f"clicks={rnd}" in (win.get_name() or ""))
+                      lambda rnd=rnd: f"clicks={rnd}" in (win.get_name() or ""))
         if button is not None and label != "gtk3":  # closes the dialog: run once, last
             check("Action.do_action (button, closes dialog)", lambda: Atspi.Action.do_action(button.get_action_iface(), 0),
                   lambda: gone(win))

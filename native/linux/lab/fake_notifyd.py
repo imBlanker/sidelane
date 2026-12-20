@@ -5,6 +5,7 @@ named in $SIDELANE_LAB_ANSWER (default allow-once) shortly after it appears, or 
 Each Notify call is appended to $SIDELANE_LAB_WORK/notifications.log so tests can check what was asked."""
 import os
 import sys
+import tempfile
 
 import gi  # type: ignore[import-not-found]  # PyGObject: present on the Linux lab host only
 
@@ -30,7 +31,7 @@ XML = """
 PATH = "/org/freedesktop/Notifications"
 IFACE = "org.freedesktop.Notifications"
 answer = os.environ.get("SIDELANE_LAB_ANSWER", "allow-once")
-log = os.path.join(os.environ.get("SIDELANE_LAB_WORK", "/tmp"), "notifications.log")
+log = os.path.join(os.environ.get("SIDELANE_LAB_WORK", tempfile.gettempdir()), "notifications.log")
 state = {"next": 1}
 
 

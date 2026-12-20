@@ -3,12 +3,12 @@
 """Only run from ime_lab.sh. Exercise two disposable Xwayland Chromium windows, never a live app."""
 import json
 import os
-from pathlib import Path
 import subprocess
 import time
 from contextlib import ExitStack
+from pathlib import Path
 
-from Xlib import X, XK, display, error, protocol
+from Xlib import XK, X, display, error, protocol
 
 
 def wait_for(description, probe):
@@ -28,12 +28,8 @@ def state(d, window):
     return {}
 
 
-def launch(stack, d, name, module):
+def launch(stack, d, name, module, log):
     page = Path(__file__).with_name('ime_lab.html').as_uri()
-    try:
-        log = stack.enter_context(open(f'{name}.log', 'w'))
-    except OSError as exc:
-        raise RuntimeError(f'cannot open the {name} browser log in the lab directory') from exc
     backend = os.environ['IME_CASE'] in ('backend', 'takeover')
     wrapped = backend and name == 'target'
     launcher = ['node', str(Path(__file__).resolve().parents[3] / 'dist/cli.js'), 'xwayland'] if wrapped else []
@@ -140,15 +136,22 @@ def takeover(stack, d, target, user):
 
 def main():
     case = os.environ['IME_CASE']
-    if not (Path.cwd() == Path.home() and Path.cwd().match('/tmp/sidelane-ime.*')
-            and os.environ['WAYLAND_DISPLAY'] == 'sidelane-ime' and (Path.cwd() / 'run/sidelane-ime').is_socket()):
+    work = Path.cwd()
+    if not (work == Path.home() and work.parent.parts == ('/', 'tmp') and work.name.startswith('sidelane-ime.')
+            and os.environ['WAYLAND_DISPLAY'] == 'sidelane-ime' and (work / 'run/sidelane-ime').is_socket()):
         raise RuntimeError('run ime_lab.sh in its private desktop')
     isolated = case == 'isolated'
     with ExitStack() as stack:
         d = display.Display()
         stack.callback(d.close)
-        target = launch(stack, d, 'target', 'gtk-im-context-simple' if isolated else 'fcitx')
-        user = launch(stack, d, 'user', 'fcitx')
+        windows = []
+        for name, module in (('target', 'gtk-im-context-simple' if isolated else 'fcitx'), ('user', 'fcitx')):
+            try:
+                log = stack.enter_context(open(f'{name}.log', 'w'))
+            except OSError as exc:
+                raise RuntimeError(f'cannot open the {name} browser log in the lab directory') from exc
+            windows.append(launch(stack, d, name, module, log))
+        target, user = windows
         wait_for('foreground editor', lambda: state(d, user).get('focus'))
         if case == 'takeover':
             takeover(stack, d, target, user)
@@ -177,8 +180,8 @@ def main():
         lost = d.get_input_focus().focus != user or after['blurs'] != before['blurs']
         while d.pending_events():
             lost |= d.next_event().type == X.FocusOut
-        print(json.dumps(dict(case=case, before=before, during=during, after=after, target=result,
-                              lostFocus=lost), ensure_ascii=False))
+        print(json.dumps({'case': case, 'before': before, 'during': during, 'after': after,
+                          'target': result, 'lostFocus': lost}, ensure_ascii=False))
         verify(case, before, during, after, result, lost)
 
 

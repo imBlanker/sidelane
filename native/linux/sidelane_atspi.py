@@ -81,7 +81,7 @@ def top_windows():
             if win is None or safe(win.get_role) not in WINDOW_ROLES:
                 continue
             # The AT-SPI object path is unique per application connection and not reused while it lives.
-            yield f"{pid}:{safe(lambda: getattr(win, 'path'), j)}", app_name, pid, win
+            yield f"{pid}:{safe(lambda win=win: win.path, j)}", app_name, pid, win
 
 
 def states_of(acc):
@@ -96,7 +96,7 @@ def window_info(wid, app_name, pid, win):
 
 
 def find_window(wid):
-    for cand, app_name, pid, win in top_windows():
+    for cand, _app, _pid, win in top_windows():
         if cand == wid:
             return win
     raise RuntimeError(f"window {wid} no longer exists")
@@ -165,7 +165,7 @@ def value_of(acc, role):
     if v is not None:
         cur = safe(lambda: Atspi.Value.get_current_value(v))
         if cur is not None:
-            return ("%g" % cur)
+            return f"{cur:g}"
     return ""
 
 
@@ -272,7 +272,7 @@ def do_click(acc):
     for _ in range(12):  # this element, else the nearest ancestor that can be activated
         a = safe(node.get_action_iface)
         if a is not None:
-            n = safe(lambda: Atspi.Action.get_n_actions(a), 0)
+            n = safe(lambda a=a: Atspi.Action.get_n_actions(a), 0)
             names = ["".join(ch for ch in (call(Atspi.Action.get_action_name, a, k) or "").lower() if ch.isalpha())
                      for k in range(n)]
             for want in CLICK_ACTIONS:

@@ -7,7 +7,7 @@
 Computer-use agents usually pick one of two bad options:
 
 | Approach | Your focus | Your logins |
-|---|---|---|
+| --- | --- | --- |
 | Drive the real desktop (`SendInput`, `xdotool`, ...) | ❌ stolen: the cursor jumps, keystrokes land in the wrong window | ✅ |
 | Run in a separate VM / cloud browser | ✅ | ❌ a new device: log in again, 2FA, risk checks, sessions kicked out |
 
@@ -17,7 +17,7 @@ Sidelane splits the problem at the right layer. **It isolates the view and the i
 - Clicks and typing are injected through the DevTools protocol straight into the page renderer. **The OS cursor never moves and keyboard focus never changes**, so you keep working in other apps, or in other tabs.
 - Credentials are never copied anywhere. Copied sessions break anyway (app-bound cookie encryption, device-bound sessions, refresh-token rotation, single-session sites), and they are a security liability.
 
-```
+```text
  Agent A          Agent B          (Claude Code, Codex, pi, DeepSeek Harness ...)
    │ MCP (stdio)    │ MCP (stdio)
  sidelane          sidelane         one MCP server per agent session
@@ -35,7 +35,7 @@ Sidelane splits the problem at the right layer. **It isolates the view and the i
                                          └────────────────────────────────┘
 ```
 
-### Several agents at once
+## Several agents at once
 
 The MCP server of each agent session connects to one shared **Sidelane service** (one per user and desktop, started on first use outside the agent's terminal; it exits a minute after the last session). The service owns the extension's connection and the native desktop helper, so any number of agents can use the browser and the desktop at the same time:
 
@@ -62,7 +62,7 @@ A spawned tab is attributed to the domain of its opener tab, if that agent acted
 Each agent's **whole domain** switches between two states:
 
 | | Agent in control | You in control |
-|---|---|---|
+| --- | --- | --- |
 | Agent actions | allowed | blocked; the agent waits (`browser_wait_for_control`) |
 | Domain windows | stay in the background | brought to the front |
 | File pickers | intercepted | work normally |
@@ -103,14 +103,14 @@ Use an absolute Linux CLI path without spaces, or omit it if `sidelane` is on th
 The `desktop_*` tools drive bound native windows in the background: they read them, tap elements and set text through **accessibility actions** by default. The optional Linux transport below addresses events to one window. Neither path uses the global keyboard queue, moves the pointer or touches the clipboard. The core is platform-neutral (`src/native/protocol.ts`); a *host* talks to the OS:
 
 | OS | Host | Status |
-|---|---|---|
+| --- | --- | --- |
 | Linux | AT-SPI 2, built in (`native/linux/sidelane_atspi.py`, needs python-gobject + at-spi2-core) | GTK and Qt apps: read, type, press. Chromium/Electron apps: read and tap; **no typing via AT-SPI** when the app exposes no EditableText, so use `browser_*` for web pages. Tested on KDE Plasma (Wayland). |
 | Windows | MSAA, in the separate [`sidelane-windows`](https://github.com/imBlanker/sidelane-windows) package (`npm i -g sidelane-windows`) | WeChat mini-programs (WeChatAppEx), Electron, Win32: read, type, tap, screenshot. Verified on a real WeChat mini-program. |
 
 The channels are chosen by experiment, not by documentation. Each OS has a focus **lab** that runs the target apps in isolation (Windows: an invisible desktop; Linux: a private D-Bus session with a nested `kwin_wayland --virtual`) and measures whether each method activates the window:
 
 | Method | Activates the window? |
-|---|---|
+| --- | --- |
 | Windows: MSAA `accDoDefaultAction`, `put_accValue` | no (used) |
 | Windows: UIA Invoke / SetValue / Scroll / SetFocus, posted mouse messages | **yes**: Chromium calls `SetForegroundWindow` on every mouse press |
 | Linux: AT-SPI `Action.do_action` (press, click, clickAncestor), `EditableText.set_text_contents` | no (used) |
@@ -157,7 +157,7 @@ Rules:
 **Scrolling and pickers on desktop windows.** A real mouse wheel or touchpad cannot drive a background window: Chromium accepts a wheel message only if the window really is under the pointer (`RerouteMouseWheel`), which a covered, minimized or ghosted window never is. `desktop_scroll` and `desktop_pick` therefore scroll through accessibility: IAccessible2 `scrollTo` / `scrollToPoint` on Windows, AT-SPI `Component.scroll_to` / `scroll_to_point` on Linux. The app scrolls its own containers, so no pointer moves and no focus changes. Measured in `sidelane-windows/native/win/lab/WheelLab.cs`:
 
 | Method (Chromium window) | Scrolls | Activates the window |
-|---|---|---|
+| --- | --- | --- |
 | IAccessible2 `scrollTo` / `scrollToPoint`, UIA `ScrollItemPattern` | yes | no (used) |
 | UIA `ScrollPattern.Scroll` | yes | **yes** |
 | posted `WM_MOUSEWHEEL` / `WM_MOUSEHWHEEL` (also small touchpad deltas, Ctrl = pinch) | no: dropped | - |
@@ -173,7 +173,7 @@ On Windows the core loads `sidelane-windows` automatically when it is installed 
 DeepSeek Harness 0.3 ships its own computer use (`cua`, on by default). Its "level 4, no interruption" route uses UI Automation patterns and posted mouse and keyboard messages. Sidelane's A/B lab ([`sidelane-windows/native/win/lab/ab`](https://github.com/imBlanker/sidelane-windows/tree/main/native/win/lab/ab)) runs both tools on the same Chromium page on an invisible desktop and counts how often the target window gets activated:
 
 | Action (Chromium page) | Sidelane | DeepSeek Harness cua 0.3.0-rc.3 |
-|---|---|---|
+| --- | --- | --- |
 | press a `<button>` | works, not activated | `invoke`: works, **activated**; `click`: works, **activated** |
 | press an `onclick` `<div>` | works, not activated | `invoke`: works, **activated**; `click`: works, **activated** |
 | fill an `<input>` | works, not activated | `setValue`: works, **activated**; `click` + `typeText`: works, **activated** |
@@ -228,7 +228,7 @@ The badge shows **ON** when the Sidelane service is running and connected, or **
 ## Tools
 
 | Tool | What it does |
-|---|---|
+| --- | --- |
 | `browser_status` | Connection state, agent window tabs |
 | `browser_navigate` | Open a URL in the agent window (created on first use, unfocused) |
 | `browser_snapshot` | Accessibility-tree text with refs (`e123`); `query` / `offset` for long pages |
@@ -299,6 +299,7 @@ npm run icons       # regenerate extension icons
 ```
 
 The E2E suite checks these things:
+
 - Session sharing with an HttpOnly cookie.
 - Typing CJK text, selecting and clicking via refs.
 - Approve and deny confirmations, and the password-field gate.

@@ -5,13 +5,13 @@ No global input, clipboard, remapping, window activation or arbitrary key API. T
 owns the editor identity, focus and exact value checks. python-xlib is optional for normal use.
 """
 import os
-from pathlib import Path
 import re
 import stat
 import subprocess
 import sys
 import time
 from contextlib import closing
+from pathlib import Path
 
 
 class Refused(RuntimeError):
@@ -199,7 +199,8 @@ def type_empty(pid, size, text, read_editor):
     plan = list(keystrokes(text))
     check_ime(pid)
     with closing(connect()) as d:
-        from Xlib import X, XK, protocol
+        from Xlib import XK, X, protocol
+
         w = target_window(d, pid, size)
         watch = Watch(d, w)
         codes = {name: d.keysym_to_keycode(XK.string_to_keysym(name)) for seq in plan for name, _ in seq}

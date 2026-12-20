@@ -8,7 +8,6 @@ document.hasFocus()/focus-event counter mirrored into its title. A method is saf
 moves while the user's window (LAB-USER) keeps focus. Results are JSON lines on stdout.
 """
 import json
-import sys
 import time
 
 import gi
@@ -169,7 +168,7 @@ def main():
         run("Action.do_action (button)", target, user, lambda: do(btn))
         run("Action.do_action (div onclick text)", target, user, lambda: do(div_text))
         run("Action.do_action (tap target text)", target, user, lambda: do(tap_text))
-        run("EditableText.set_text_contents (entry)", target, user, lambda: set_text(f"张三{rnd}"))
+        run("EditableText.set_text_contents (entry)", target, user, lambda rnd=rnd: set_text(f"张三{rnd}"))
         run("Component.grab_focus (entry; strongest focus request)", target, user, grab_focus)
 
 

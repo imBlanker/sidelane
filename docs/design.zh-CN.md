@@ -36,14 +36,14 @@ Agent 需要模拟点击和输入时，会遇到两个相互拉扯的需求：
 **能力阶梯**：从上往下，选第一个可用的方式。
 
 | 层级 | 方式 | 抢焦点 | 共享会话 |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | 1 | 官方 API / MCP / CLI | 否 | 视平台而定 |
 | 2 | 在用户的客户端里做自动化，Agent 用自己的视图 | 否 | **是** |
 | 3 | 同一身份下的虚拟显示 | 否 | **是** |
 | 4 | 临时接管前台：等用户空闲或申请接管，做完恢复现场 | 短暂 | 是 |
 | 5 | 完全隔离的环境 | 否 | **否**，只做不需要用户身份的任务 |
 
-```
+```text
 Core（与平台无关）
   身份锚点注册表 · 层级选择器 · 租约管理 · 授权与确认闸门
 Adapters（平台适配器）
@@ -57,7 +57,7 @@ Adapters（平台适配器）
 ## 跨平台对照
 
 | 能力 | Windows | Linux · X11 | Linux · Wayland |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | 浏览器内自动化（第 2 层） | 扩展 + CDP | 同左 | 同左 |
 | 原生应用原地操作（第 2 层） | UI Automation；经典控件用 PostMessage | AT-SPI；XSendEvent | **只有 AT-SPI**（Wayland 禁止跨客户端注入事件） |
 | 同身份虚拟显示（第 3 层） | 隐藏桌面 CreateDesktop（GPU 应用常渲染异常，能力较弱） | Xvfb / Xephyr / xpra | 无头合成器：sway `WLR_BACKENDS=headless`、weston headless、`mutter --headless` |
@@ -105,7 +105,7 @@ Windows 隐藏桌面、Linux 虚拟显示、Android 虚拟屏都有同一个问�
 **关键区分：** 派生物是「直接派生」还是「经中间方派生」？
 
 | 派生方式 | 例子 | 能否沿血缘自动纳入 |
-|---|---|---|
+| --- | --- | --- |
 | 宿主内派生 | 浏览器里的新标签页、弹窗、文件选择框 | **能**：宿主（浏览器）就是中间方，扩展看得到来源 |
 | 子进程 | 被控程序 fork/exec 出来的命令 | **能**：Windows 用 Job Object，Linux 用 cgroup v2，子进程会自动继承 |
 | 经中间方激活 | ShellExecute/explorer、xdg-open、D-Bus/COM 激活、Android Intent、自定义协议拉起 App | **不能**：新进程由中间方启动，不在被控程序的进程树里。xdg-open 甚至可能把请求转交给用户已经在运行的实例 |
@@ -158,7 +158,7 @@ Android 有一个对 Agent 友好的特性：从虚拟屏上的 Activity 启动�
 - **Linux**：在私有 D-Bus 会话里套一层嵌套的 `kwin_wayland --virtual`，程序在 `native/linux/lab`。
 
 | 平台 / 应用 | 不抢焦点、可以采用 | 会抢焦点 / 不可用 |
-|---|---|---|
+| --- | --- | --- |
 | Windows / Chromium 系（含微信小程序） | MSAA `accDoDefaultAction`、`put_accValue` | UIA 的 Invoke / SetValue / Scroll / SetFocus；发送鼠标消息（Chromium 每次鼠标按下都会激活窗口，源码可查） |
 | Linux / Chromium | AT-SPI `do_action`（press、clickAncestor） | 没有 EditableText 接口，**无法输入文字** |
 | Linux / GTK 3 | `set_text_contents`、`do_action`（click） | `Component.grab_focus` 会激活窗口 |
@@ -173,6 +173,7 @@ Android 有一个对 Agent 友好的特性：从虚拟屏上的 Activity 启动�
 
 - 窗口被遮挡或最小化时会被降速（实测：最小化时 0 帧、页面状态为 hidden），点击要过很久才生效，截图也是旧画面。解决办法是「隐身保活」：透明度 1/255、鼠标穿透、不激活地放到最上层、不激活地从最小化恢复。实测恢复到 60 帧、页面状态为 visible，点击立即生效；操作结束后精确还原（`GhostLab.cs`）。所以**不要求窗口可见**。
 - 打开或关闭选择器会让页面重新渲染，可能清掉还没保存的输入。
+
 ## 多 Agent 共用一块桌面：共享服务
 
 同一用户、同一桌面会话里的所有 Agent 会话（各自的 MCP 服务）共用一个 **Sidelane 服务**进程（`sidelane service`），由它独占浏览器扩展的连接（端口 47821）和原生辅助程序。
@@ -203,7 +204,7 @@ A/B 实验（`sidelane-windows/native/win/lab/ab`，隐藏桌面、同一 Chromi
 DSH 的已知问题，Sidelane 的对应做法：
 
 | DSH 的问题 | Sidelane |
-|---|---|
+| --- | --- |
 | 被完全遮挡的 Chromium 窗口截图是旧画面（其研究笔记标为"未解决"），最小化窗口无法截图，只能可见地恢复 | 隐身保活：保持渲染、用户看不见，用完精确还原 |
 | 第 4 级操作会激活 Chromium 窗口 | 只用实测不激活的 MSAA 通道，且每次操作验证焦点 |
 | 滚动走系统鼠标（移动用户指针、要求前台）；粘贴覆盖用户剪贴板 | 不注入任何输入，不碰剪贴板 |

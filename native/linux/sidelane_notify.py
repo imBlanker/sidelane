@@ -7,6 +7,7 @@ A separate monitor also cannot receive replies sent only to that client's unique
 import json
 import sys
 import time
+from contextlib import suppress
 
 import gi
 
@@ -70,10 +71,9 @@ def ask(req):
         return decision
     finally:
         if not closed and proxy.get_name_owner() == owner:
-            try:
+            # Some servers close the notification themselves on action.
+            with suppress(GLib.Error):
                 call('CloseNotification', GLib.Variant('(u)', (nid,)))
-            except GLib.Error:
-                pass  # Some servers close the notification themselves on action.
 
 
 if __name__ == '__main__':

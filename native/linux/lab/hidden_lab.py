@@ -6,10 +6,10 @@ Runs inside lab_env.sh (private D-Bus session + nested kwin_wayland). Windows ar
 through KWin scripting on the PRIVATE session bus only. Results are JSON lines.
 """
 import json
-import os
 import subprocess
 import tempfile
 import time
+from pathlib import Path
 
 import gi
 
@@ -37,22 +37,23 @@ def kwin_script(js):
     time.sleep(0.6)
     subprocess.run(["gdbus", "call", "--session", "--dest", "org.kde.KWin", "--object-path", "/Scripting",
                     "--method", "org.kde.kwin.Scripting.unloadScript", name], capture_output=True, text=True)
-    os.unlink(path)
+    Path(path).unlink(missing_ok=True)
     return out.stdout.strip() or out.stderr.strip()
 
 
 def set_minimized(prefix, value):
     return kwin_script(
-        "for (const w of workspace.windowList()) { if (w.caption.startsWith(%s)) w.minimized = %s; }"
-        % (json.dumps(prefix), "true" if value else "false"))
+        f"for (const w of workspace.windowList()) {{ if (w.caption.startsWith({json.dumps(prefix)})) "
+        f"w.minimized = {'true' if value else 'false'}; }}")
 
 
 def kwin_state(prefix):
     """Ask the compositor itself (clients are not told about minimization on Wayland)."""
     marker = f"SLSTATE{int(time.time() * 1000)}"
     kwin_script(
-        "for (const w of workspace.windowList()) { if (w.caption.startsWith(%s)) print(%s + ' minimized=' + w.minimized "
-        "+ ' active=' + (workspace.activeWindow === w)); }" % (json.dumps(prefix), json.dumps(marker)))
+        f"for (const w of workspace.windowList()) {{ if (w.caption.startsWith({json.dumps(prefix)})) "
+        f"print({json.dumps(marker)} + ' minimized=' + w.minimized "
+        "+ ' active=' + (workspace.activeWindow === w)); }")
     time.sleep(0.3)
     # KWin script print() goes to the journal of the (nested) kwin process.
     out = subprocess.run(["journalctl", "--user", "--since", "-30 s", "-o", "cat"], capture_output=True, text=True).stdout
@@ -63,10 +64,10 @@ def kwin_state(prefix):
 def cover_with_user(prefix):
     """Put the LAB-USER window exactly over the target window and raise it (target fully covered)."""
     return kwin_script(
-        "let t=null,u=null; for (const w of workspace.windowList()) { if (w.caption.startsWith(%s)) t=w; "
+        f"let t=null,u=null; for (const w of workspace.windowList()) {{ if (w.caption.startsWith({json.dumps(prefix)})) t=w; "
         "if (w.caption.startsWith('LAB-USER')) u=w; } if (t && u) { u.frameGeometry = {x: t.frameGeometry.x - 20, "
         "y: t.frameGeometry.y - 20, width: t.frameGeometry.width + 40, height: t.frameGeometry.height + 40}; "
-        "workspace.activeWindow = u; }" % json.dumps(prefix))
+        "workspace.activeWindow = u; }")
 
 
 def frames():
@@ -140,6 +141,9 @@ def main():
                 cover_with_user(prefix)
             time.sleep(1.5)
             win = frame(prefix)
+            if win is None:
+                log(mode=mode, target=label, fatal="window not found")
+                continue
             iconified = kwin_state(prefix)
             showing = win.get_state_set().contains(S.SHOWING)
             title0 = win.get_name() or ""

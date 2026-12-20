@@ -7,7 +7,7 @@
 Computer-use 类 Agent 通常只能在两种不理想的方案里选一种：
 
 | 方案 | 你的焦点 | 你的登录态 |
-|---|---|---|
+| --- | --- | --- |
 | 直接操作真实桌面（`SendInput`、`xdotool` …） | ❌ 被抢：光标乱跳，按键打进错误的窗口 | ✅ |
 | 在独立虚拟机或云浏览器里跑 | ✅ | ❌ 等于新设备：要重新登录、过二次验证、触发风控、互相踢下线 |
 
@@ -52,6 +52,7 @@ Sidelane 在合适的那一层把问题拆开：**隔离"视图和输入"，共�
 - Agent 页面要打开系统的「选择文件」对话框时，会被拦截，不会在你面前弹出系统对话框。Agent 会收到通知，可以请你来接管。
 
 新开的标签页归哪个 Agent：
+
 - 有来源标签页的，归来源标签页所属的 Agent，前提是这个 Agent 在 5 秒内操作过；
 - 没有来源的弹窗，只有在 2 秒内恰好只有一个 Agent 操作过时，才归它；否则谁都不归，绝不瞎猜；
 - Agent A 打开的标签页如果落进了 Agent B 的窗口，会被挪到 A 的窗口。
@@ -59,7 +60,7 @@ Sidelane 在合适的那一层把问题拆开：**隔离"视图和输入"，共�
 每个 Agent 的**整个控制域**在两种状态之间切换：
 
 | | Agent 控制 | 你控制 |
-|---|---|---|
+| --- | --- | --- |
 | Agent 的操作 | 允许 | 全部阻止，Agent 等待（`browser_wait_for_control`） |
 | 控制域的窗口 | 留在后台 | 全部切到前台 |
 | 选择文件对话框 | 拦截 | 正常弹出 |
@@ -102,14 +103,14 @@ Sidelane 在合适的那一层把问题拆开：**隔离"视图和输入"，共�
 `desktop_*` 工具在后台操作**一个绑定的原生窗口**：读取界面、点击元素、填写文字。默认使用**辅助功能接口**。下文可选的 Linux 输入方式只向指定窗口发事件。两种方式都不使用全局键盘队列、不移动鼠标、不碰剪贴板。核心代码与平台无关（`src/native/protocol.ts`），各操作系统由各自的「宿主」负责：
 
 | 系统 | 宿主 | 现状 |
-|---|---|---|
+| --- | --- | --- |
 | Linux | AT-SPI 2，内置（`native/linux/sidelane_atspi.py`，需要 python-gobject 和 at-spi2-core） | GTK、Qt 应用：读取、输入、点击都可以。Chromium/Electron 应用：可以读取和点击，但应用不提供可写文本接口时，**不能通过 AT-SPI 输入文字**，网页请改用 `browser_*` 工具。已在 KDE Plasma（Wayland）上测试 |
 | Windows | MSAA，放在独立的 [`sidelane-windows`](https://github.com/imBlanker/sidelane-windows) 包里（`npm i -g sidelane-windows`） | 微信小程序（WeChatAppEx）、Electron、Win32 程序：读取、输入、点击、截图都可以。已在真实的「粤就业」小程序上验证 |
 
 **操作方式是实测出来的，不是照文档选的。** 每个系统都有一套「焦点实验」：把目标应用放在隔离环境里运行，逐个方法测试会不会激活窗口。Windows 的隔离环境是一个隐藏桌面；Linux 的隔离环境是一个私有 D-Bus 会话，里面跑着一个嵌套的 `kwin_wayland --virtual`。结果如下：
 
 | 方法 | 会不会激活窗口 |
-|---|---|
+| --- | --- |
 | Windows：MSAA 默认动作、写值 | 不会（采用） |
 | Windows：UIA 的 Invoke、SetValue、滚动、SetFocus，以及发送鼠标消息 | **会**：Chromium 在每次鼠标按下时都会把窗口切到前台 |
 | Linux：AT-SPI 的 `Action.do_action`（press、click、clickAncestor）和 `EditableText.set_text_contents` | 不会（采用） |
@@ -143,7 +144,7 @@ sidelane xwayland linuxqq --force-renderer-accessibility
 
 **使用流程：**
 
-```
+```text
 desktop_windows（列出窗口） → desktop_bind（绑定一个或一组窗口） → desktop_snapshot（读取界面）
 → desktop_click / desktop_type（点击、输入） → desktop_snapshot（确认结果）
 ```
@@ -178,7 +179,7 @@ desktop_windows（列出窗口） → desktop_bind（绑定一个或一组窗口
 **桌面窗口的滚动和滚轮选择器。** 后台窗口无法用真实的鼠标滚轮或触控板来操作：只有窗口确实位于指针下方时，Chromium 才会接收滚轮消息（`RerouteMouseWheel`）。被挡住、最小化或处于隐身保活状态的窗口，永远不满足这个条件。所以 `desktop_scroll` 和 `desktop_pick` 改为通过辅助功能接口滚动：Windows 上用 IAccessible2 的 `scrollTo` / `scrollToPoint`，Linux 上用 AT-SPI 的 `Component.scroll_to` / `scroll_to_point`。由应用自己滚动它的内容，不移动指针，也不改变焦点。实测结果（`sidelane-windows/native/win/lab/WheelLab.cs`）：
 
 | 方法（Chromium 窗口） | 能否滚动 | 是否激活窗口 |
-|---|---|---|
+| --- | --- | --- |
 | IAccessible2 `scrollTo` / `scrollToPoint`、UIA `ScrollItemPattern` | 能 | 不激活（采用） |
 | UIA `ScrollPattern.Scroll` | 能 | **会激活** |
 | 投递 `WM_MOUSEWHEEL` / `WM_MOUSEHWHEEL`（含触控板式的小幅滚动、按住 Ctrl 的缩放） | 被丢弃 | - |
@@ -193,7 +194,7 @@ desktop_windows（列出窗口） → desktop_bind（绑定一个或一组窗口
 DeepSeek Harness 0.3 自带电脑操控功能（`cua`，默认开启）。它所谓的「第 4 级、完全不打扰」走的是 UI Automation 接口，以及投递给窗口的鼠标、键盘消息。Sidelane 的 A/B 实验（[`sidelane-windows/native/win/lab/ab`](https://github.com/imBlanker/sidelane-windows/tree/main/native/win/lab/ab)）在一个看不见的独立桌面上，用两边的工具操作同一个 Chromium 页面，统计目标窗口被激活了几次：
 
 | 操作（Chromium 页面） | Sidelane | DeepSeek Harness cua 0.3.0-rc.3 |
-|---|---|---|
+| --- | --- | --- |
 | 按 `<button>` | 生效，未激活 | `invoke`：生效，**激活**；`click`：生效，**激活** |
 | 按带 `onclick` 的 `<div>` | 生效，未激活 | `invoke`：生效，**激活**；`click`：生效，**激活** |
 | 填 `<input>` | 生效，未激活 | `setValue`：生效，**激活**；`click` + `typeText`：生效，**激活** |
@@ -201,6 +202,7 @@ DeepSeek Harness 0.3 自带电脑操控功能（`cua`，默认开启）。它所
 这几种情况下，DeepSeek Harness 自己返回的结果都是 `foregroundChanged: null`。
 
 另外，它在 Windows 上：
+
 - 滚动是用系统鼠标实现的，会移动你的指针；
 - 粘贴要经过你的剪贴板；
 - 不处理被完全挡住或最小化的 Chromium 窗口，这类窗口会停止渲染。
@@ -289,7 +291,7 @@ E2E 测试以 headless 方式运行，**无法**验证系统焦点相关的行�
 3. 下一步：
    - 给桌面窗口加上一键接管；
    - Wayland 上经用户同意后，通过 KWin 或门户截图；
-- （桌面窗口被遮挡、最小化时的操作：已完成。）
+   - （桌面窗口被遮挡、最小化时的操作：已完成。）
 4. Android（ADB）：使用虚拟显示屏（`scrcpy --new-display`），登录态共享，主屏不受影响。
 5. Linux 同用户虚拟显示（headless Wayland 合成器）；以上都不行时，最后的手段是临时接管前台。
 
