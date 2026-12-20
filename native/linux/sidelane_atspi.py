@@ -169,27 +169,45 @@ def value_of(acc, role):
     return ""
 
 
-def normalize(acc, path, depth):
+def focused_editor(acc, role, has):
+    return (role not in DOCUMENT_ROLES | {R.PASSWORD_TEXT, R.SPIN_BUTTON}
+            and all(has(s) for s in (S.EDITABLE, S.FOCUSABLE, S.FOCUSED, S.ENABLED, S.SHOWING, S.VISIBLE))
+            and not has(S.READ_ONLY) and not has(S.DEFUNCT) and acc.get_attributes().get('type') != 'password')
+
+
+def normalize(acc, path, depth, xw_pid=None, in_editor=False):
     role = safe(acc.get_role, R.UNKNOWN)
     has = states_of(acc)
     name = safe(acc.get_name, "") or ""
     editable = has(S.EDITABLE) and role not in DOCUMENT_ROLES
-    if role in DOCUMENT_ROLES:
+    # Chromium propagates EDITABLE to paragraph/text runs, including a zero-width trailing break.
+    # Keep their paths intact but don't publish extra targets. Independent controls start a new scope.
+    run = (in_editor and editable and role in (R.PARAGRAPH, R.STATIC, R.TEXT, R.SECTION)
+           and not has(S.FOCUSABLE) and not has(S.FOCUSED))
+    focused = (xw_pid is not None and editable and getattr(acc, 'path', None)
+               and safe(lambda: focused_editor(acc, role, has) and acc.get_process_id() == xw_pid, False))
+    if run:
+        kind = "other"
+    elif role in DOCUMENT_ROLES:
         kind = "document"
     elif editable or role in (R.ENTRY, R.PASSWORD_TEXT, R.SPIN_BUTTON):
         kind = "textbox"
     else:
         kind = ROLE_MAP.get(role, "other")
-    if kind in ("text", "other") and not name:
+    if kind in ("text", "other") and not name and not run:
         # ATK puts visible text in the Text interface of containers (paragraph, section, div...).
         own = text_of(acc)
         if own and safe(acc.get_child_count, 0) == 0:
             kind, name = "text", own
+    value = safe(lambda: editor_text(acc)) if focused else None
+    if value is None:
+        value = value_of(acc, role) if kind in ("textbox", "combobox", "slider") else ""
     return {
         "ref": path, "depth": depth, "role": kind, "name": name,
-        **({"objectId": acc.path} if editable and getattr(acc, 'path', None) else {}),
-        "value": value_of(acc, role) if kind in ("textbox", "combobox", "slider") else "",
+        **({"objectId": acc.path} if editable and not run and getattr(acc, 'path', None) else {}),
+        "value": value,
         "states": {
+            **({"internallyFocused": True} if focused else {}),
             "invisible": not has(S.VISIBLE),
             "offscreen": has(S.VISIBLE) and not has(S.SHOWING),
             "disabled": not (has(S.ENABLED) or has(S.SENSITIVE)),
@@ -201,14 +219,16 @@ def normalize(acc, path, depth):
     }
 
 
-def walk(acc, path, depth, nodes, max_nodes):
+def walk(acc, path, depth, nodes, max_nodes, xw_pid=None, in_editor=False):
     if len(nodes) >= max_nodes or depth > 80:
         return
-    nodes.append(normalize(acc, path, depth))
+    node = normalize(acc, path, depth, xw_pid, in_editor)
+    nodes.append(node)
+    in_editor = node['states'].get('internallyFocused', False) or (in_editor and node['role'] in ('other', 'text'))
     for i in range(safe(acc.get_child_count, 0)):
         child = call(acc.get_child_at_index, i)
         if child is not None:
-            walk(child, f"{path}.{i}" if path else str(i), depth + 1, nodes, max_nodes)
+            walk(child, f"{path}.{i}" if path else str(i), depth + 1, nodes, max_nodes, xw_pid, in_editor)
 
 
 def resolve(win, path, expect):
@@ -314,9 +334,7 @@ def xwayland_value(win, req):
         live.clear_cache()
         has = states_of(live)
         if (live.path != expect['objectId'] or live.get_name() != expect['name'] or live.get_process_id() != pid
-                or live.get_role() in DOCUMENT_ROLES | {R.PASSWORD_TEXT, R.SPIN_BUTTON}
-                or not all(has(s) for s in (S.EDITABLE, S.FOCUSABLE, S.FOCUSED, S.ENABLED, S.SHOWING, S.VISIBLE))
-                or has(S.READ_ONLY) or has(S.DEFUNCT) or live.get_attributes().get('type') == 'password'):
+                or not focused_editor(live, live.get_role(), has)):
             raise xw.Refused('need the same visible, editable, internally focused non-password textbox')
         return editor_text(live)
 
@@ -519,7 +537,9 @@ def handle(req):
     if cmd == "snapshot":
         win = find_window(req["windowId"])
         nodes = []
-        walk(win, "", 0, nodes, int(req.get("maxNodes", 4000)))
+        pid = safe(win.get_process_id)
+        xw_pid = pid if pid and xw.registered(pid) and safe(win.get_toolkit_name) == 'Chromium' else None
+        walk(win, "", 0, nodes, int(req.get("maxNodes", 4000)), xw_pid)
         return {"title": safe(win.get_name, "") or "", "nodes": nodes}
     if cmd == "click":
         win = find_window(req["windowId"])

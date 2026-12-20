@@ -81,6 +81,7 @@ export function renderNative(
       const prot = !!st.protected;
       if (ro) flags.push('readonly: tap the nearby 选择/picker instead');
       if (prot) flags.push('password');
+      if (st.internallyFocused) flags.push('internally focused');
       const val = prot ? '' : node.value;
       const extra = `${val ? ` value=${q(val, 60)}` : ''}${!val && placeholder ? ` placeholder=${q(placeholder)}` : ''}`;
       add(node.role === 'combobox' ? 'combobox' : 'textbox', label, { editable: true, protectedText: prot, readonly: ro }, extra);

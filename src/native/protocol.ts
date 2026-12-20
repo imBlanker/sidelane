@@ -31,6 +31,8 @@ export interface NodeStates {
   disabled?: boolean;
   checked?: boolean;
   selected?: boolean;
+  /** Editor has focus inside its app, not necessarily desktop foreground focus. */
+  internallyFocused?: boolean;
   /** Text field that cannot be typed into (e.g. a picker field). */
   readonly?: boolean;
   /** Password field. */
