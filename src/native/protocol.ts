@@ -198,6 +198,8 @@ export interface Renderable {
 /** A native host module (e.g. `sidelane-windows`) exports this. */
 export interface NativeHostModule {
   createHost(opts: { binDir: string }): Promise<NativeHost>;
+  /** Prompt-only helper. The SSH destination is supplied locally, never by the agent or remote app. */
+  askRemoteConsent?(opts: { binDir: string; destination: string; signal: AbortSignal }, req: ConsentRequest): Promise<ConsentDecision>;
   /**
    * Start a program fully detached: outside the caller's job object and process tree, so that closing
    * the agent's terminal cannot kill it (used for the shared desktop service on Windows).

@@ -423,6 +423,49 @@ describe('DesktopSession: the user decides which apps an agent may operate', () 
   });
 });
 
+describe('DesktopSession: remote consent', () => {
+  it('requires session consent even on an unattended host; revocation still wins', async () => {
+    const { host, store } = setup();
+    const app = { app: 'qq', exePath: '/opt/QQ/qq' };
+    host.extra = app;
+    const id = ConsentStore.appId(app);
+    store.set(id, { ...app, decision: 'allow' });
+    let asks = 0;
+    const d = new DesktopSession(async () => host, mergePolicy({}), {
+      consent: { mode: 'allow', timeoutMs: 120_000, store },
+      remotePrompt: async req => { expect(req.exePath).toBe(app.exePath); asks++; return 'allow-once'; },
+    });
+    await d.bind('粤就业');
+    await d.unbind();
+    await d.bind('粤就业');
+    expect(asks).toBe(1);
+    expect(host.prompts).toHaveLength(0);
+    store.set(id, { ...app, decision: 'deny' });
+    await expect(d.snapshot()).rejects.toThrow(/does not allow/);
+    await expect(d.bind('粤就业')).rejects.toThrow(/does not allow/);
+    expect(asks).toBe(1);
+    expect(host.leases.size).toBe(0);
+  });
+
+  it('no fallback, persistence or leaked lease on refusal, missing identity or disconnect', async () => {
+    const { host, store } = setup();
+    const d = new DesktopSession(async () => host, mergePolicy({}), {
+      consent: { mode: 'ask', timeoutMs: 120_000, store },
+      remotePrompt: async req => {
+        if (req.reason === 'offline') throw new Error('disconnected');
+        return 'deny-once';
+      },
+    });
+    await expect(d.bind('粤就业')).rejects.toThrow(/declined/);
+    await expect(d.bind('粤就业', undefined, { reason: 'offline' })).rejects.toThrow(/disconnected/);
+    host.extra = { exePath: undefined };
+    await expect(d.bind('粤就业')).rejects.toThrow(/verified executable/);
+    expect(host.prompts).toHaveLength(0);
+    expect(host.leases.size).toBe(0);
+    expect(store.list()).toEqual([]);
+  });
+});
+
 describe('DesktopSession: one window, one agent', () => {
   it('leases the window on bind and gives it back on unbind and close', async () => {
     const { host, d } = setup();

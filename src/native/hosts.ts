@@ -42,6 +42,13 @@ export async function spawnDetached(opts: { binDir: string; module?: string }, c
   child.unref();
 }
 
+/** Load only the prompt capability; never dispatch remote requests to the Windows desktop host. */
+export async function remotePrompter(module?: string) {
+  const { askRemoteConsent } = await loadModule(hostModuleName(module));
+  if (!askRemoteConsent) throw new Error('Update sidelane-windows: session-only remote prompts are not supported by this host.');
+  return askRemoteConsent;
+}
+
 /** Global node_modules of the running node (npm -g installs there). */
 function globalNodeModules(): string {
   if (process.env.npm_config_prefix) return `${process.env.npm_config_prefix}/node_modules`;

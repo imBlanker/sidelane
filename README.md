@@ -84,6 +84,20 @@ When you hand back, the agent receives your note and a list of what changed: tab
 
 No OS lets a browser extension follow such launches: the new process is started by a broker (explorer, dbus-daemon, the Android system server), not by the page. Chrome shows its own "Open app?" prompt, which the agent cannot click, so these launches always go through you. Do not tick "always allow" for sites the agent uses. Same-origin pages also talk to each other across tabs (BroadcastChannel, storage events), because you share one session. That is the reason for the conflict pause, not for adopting your tabs.
 
+## Windows → Linux with local confirmation (opt-in)
+
+Update both Sidelane installations and the Windows host plugin. Verify the Linux SSH host key and non-interactive login with Windows OpenSSH first. Add a **separate stdio MCP server** on Windows:
+
+```json
+{ "command": "sidelane", "args": ["remote", "my-linux", "/opt/sidelane/dist/cli.js"] }
+```
+
+Use an absolute Linux CLI path without spaces, or omit it if `sidelane` is on the remote PATH. For a local source checkout, run `node` with the Windows path to dist/cli.js prepended to args. This connects the **full MCP toolset**, including browser tools, to that Linux account. Only desktop app prompts move. Use trusted hosts and accounts: this is not a sandbox against programs with shell access as either user.
+
+- One host-key-checked SSH session carries MCP data and separate consent frames. No listening port or desktop streaming. Ordinary sessions still ask on their own desktop.
+- The non-activating Windows prompt shows the locally selected SSH destination, executable, window and agent-stated purpose. **Allow covers all windows of that executable for this MCP session**, not just the stated task. End the session to drop grants. No persistent answers; remote sessions ignore unattended mode and saved allows but honor Linux denials.
+- Missing prompts, denial, timeout (default 120 s) and disconnect fail closed without falling back to Linux notifications. Set the client tool timeout above the prompt timeout. Focus, input and submission guards remain in effect.
+
 ## Desktop apps (experimental)
 
 The `desktop_*` tools drive bound native windows in the background: they read them, tap elements and set text through **accessibility actions** by default. The optional Linux transport below addresses events to one window. Neither path uses the global keyboard queue, moves the pointer or touches the clipboard. The core is platform-neutral (`src/native/protocol.ts`); a *host* talks to the OS:

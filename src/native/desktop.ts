@@ -1,10 +1,12 @@
 import type { Policy } from '../policy/policy.js';
 import { checkFinalSubmission, truncate } from '../policy/sensitive.js';
 import { ConsentStore } from './consent.js';
-import { WINDOW_CONTROL_NAMES, type Guard, type NativeHost, type Renderable, type ScrollDetail, type ScrollOp, type WindowInfo } from './protocol.js';
+import { WINDOW_CONTROL_NAMES, type ConsentRequest, type Guard, type NativeHost, type Renderable, type ScrollDetail, type ScrollOp, type WindowInfo } from './protocol.js';
 import { renderNative, type RefTarget } from './render.js';
 
 export interface DesktopOptions {
+  /** An SSH session asks on its initiating desktop. No persistent grants or local fallback. */
+  remotePrompt?: (req: ConsentRequest) => Promise<'allow-once' | 'deny-once' | 'timeout'>;
   /** How long an action waits for the user to leave a bound window. */
   conflictWaitMs?: number;
   /** A window kept rendering invisibly is given back its previous state after this much inactivity. */
@@ -74,6 +76,7 @@ export class DesktopSession {
   private readonly consent: { mode: 'ask' | 'allow'; timeoutMs: number; store: ConsentStore | null };
   /** Apps the user allowed for this agent session only ("allow" without "remember"). */
   private readonly sessionGrants = new Set<string>();
+  private readonly remotePrompt: DesktopOptions['remotePrompt'];
   private readonly pendingConsent = new Map<string, Promise<void>>();
 
   constructor(
@@ -85,6 +88,7 @@ export class DesktopSession {
     this.releaseAfterMs = opts.releaseAfterMs ?? 20_000;
     this.sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.now = opts.now ?? Date.now;
+    this.remotePrompt = opts.remotePrompt;
     this.consent = opts.consent ?? { mode: 'ask', timeoutMs: 120_000, store: null };
     this.setTimer =
       opts.setTimer ??
@@ -214,11 +218,12 @@ export class DesktopSession {
    * agent session. No answer = refused and nothing saved.
    */
   private async ensureConsent(w: WindowInfo, reason?: string): Promise<void> {
-    if (this.consent.mode === 'allow') return;
+    if (this.remotePrompt && !w.exePath) throw new DesktopError('Remote consent requires a verified executable path.');
+    if (!this.remotePrompt && this.consent.mode === 'allow') return;
     const id = ConsentStore.appId(w);
     const rec = this.consent.store?.get(id);
     if (rec?.decision === 'deny') throw this.denied(w);
-    if (rec?.decision === 'allow' || this.sessionGrants.has(id)) return;
+    if ((!this.remotePrompt && rec?.decision === 'allow') || this.sessionGrants.has(id)) return;
     const pending = this.pendingConsent.get(id);
     if (pending) return pending;
     const p = this.askUser(w, id, reason).finally(() => this.pendingConsent.delete(id));
@@ -229,18 +234,20 @@ export class DesktopSession {
   private async askUser(w: WindowInfo, id: string, reason?: string): Promise<void> {
     const host = await this.host();
     const exePath = w.exePath ?? w.app;
-    if (!host.askConsent) {
+    const prompt = this.remotePrompt ?? host.askConsent?.bind(host);
+    if (!prompt) {
       throw new DesktopError(
         `The user has not allowed Sidelane to operate ${w.app}, and cannot be asked on this desktop. ` +
           `Tell the user; they can allow it with: sidelane consent allow "${exePath}"`,
       );
     }
     const secs = Math.round(this.consent.timeoutMs / 1000);
-    const d = await host
-      .askConsent({ app: w.app, exePath, title: w.title, reason, timeoutMs: this.consent.timeoutMs })
+    const d = await prompt({ app: w.app, exePath, title: w.title, reason, timeoutMs: this.consent.timeoutMs })
       .catch((e: Error) => {
         throw new DesktopError(`Could not ask the user for permission to operate ${w.app}: ${e.message}`);
       });
+    if (this.remotePrompt && (d === 'allow-always' || d === 'deny-always')) throw new DesktopError('Invalid remote decision.');
+    if (this.consent.store?.get(id)?.decision === 'deny') throw this.denied(w);
     const save = (decision: 'allow' | 'deny') => this.consent.store?.set(id, { decision, app: w.app, exePath });
     switch (d) {
       case 'allow-always':
@@ -272,7 +279,7 @@ export class DesktopSession {
 
   /** A revocation ("always deny") applies to the very next action, even for windows already bound. */
   private async checkStillAllowed(b: Bound): Promise<void> {
-    if (this.consent.mode === 'allow' || !this.consent.store) return;
+    if ((!this.remotePrompt && this.consent.mode === 'allow') || !this.consent.store) return;
     if (this.consent.store.get(b.appId)?.decision !== 'deny') return;
     this.sessionGrants.delete(b.appId);
     await this.drop(b);
@@ -314,7 +321,7 @@ export class DesktopSession {
    */
   private async verifyIdentity(b: Bound): Promise<string | null> {
     const now = (await (await this.host()).windows()).find((x) => x.id === b.info.id && x.pid === b.info.pid);
-    if (!now) {
+    if (!now || (this.remotePrompt && ConsentStore.appId(now) !== b.appId)) {
       await this.drop(b);
       throw new DesktopError(`The bound window ${JSON.stringify(b.info.title)} is gone. Bind again.`);
     }

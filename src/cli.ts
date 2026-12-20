@@ -10,7 +10,8 @@ import { configDir, loadConfig } from './config.js';
 import { join } from 'node:path';
 import { ConsentStore } from './native/consent.js';
 import { DesktopSession } from './native/desktop.js';
-import { createNativeHost, spawnDetached } from './native/hosts.js';
+import { linuxChannel, windowsProxy } from './native/remote-consent.js';
+import { createNativeHost, remotePrompter, spawnDetached } from './native/hosts.js';
 import type { NativeHost } from './native/protocol.js';
 import { RemoteBridge, RemoteHost, ServiceClient, SidelaneService, serviceAddress } from './native/service.js';
 import { createMcpServer } from './mcp.js';
@@ -33,6 +34,7 @@ const HELP = `sidelane ${version()} — let an AI agent use your real browser se
 Usage:
   sidelane            Start the MCP server (stdio). This is what you put in your agent's MCP config.
   sidelane serve      Same as above.
+  sidelane remote <ssh-host> [/absolute/path/to/dist/cli.js]   Windows: Linux MCP over SSH; ask here.
   sidelane token      Print the port and pairing token to paste into the browser extension.
   sidelane consent    List the apps you allowed / denied for desktop control.
   sidelane consent allow|deny <exe path>   Remember a decision without being asked.
@@ -43,7 +45,7 @@ Usage:
 Config: ~/.sidelane/config.json (override dir with SIDELANE_HOME; SIDELANE_PORT, SIDELANE_TOKEN also work).
 `;
 
-async function serve(): Promise<void> {
+async function serve(remote = false): Promise<void> {
   const { config, path, created } = loadConfig();
   if (created) log(`created ${path} with a new pairing token — run \`sidelane token\` to pair the extension`);
 
@@ -71,7 +73,9 @@ async function serve(): Promise<void> {
     });
     return host;
   };
+  const wire = remote ? linuxChannel(() => void shutdown()) : undefined;
   const desktop = new DesktopSession(getHost, config.policy, {
+    remotePrompt: wire?.ask,
     consent: { mode: config.desktop.consent, timeoutMs: config.desktop.consentTimeoutMs, store: new ConsentStore(join(home, 'consent.json')) },
   });
 
@@ -80,15 +84,17 @@ async function serve(): Promise<void> {
     const name = server.server.getClientVersion()?.name;
     if (name) client.setLabel(`${name}, pid ${process.pid}`);
   };
-  await server.connect(new StdioServerTransport());
-
-  const shutdown = async () => {
+  let closing = false;
+  async function shutdown() {
+    if (closing) return;
+    closing = true;
     // Give every bound window back its previous state; the service releases this session's browser
     // domain when the connection closes (it does that too if this process is killed).
     await desktop.close();
     client.close();
     process.exit(0);
-  };
+  }
+  await server.connect(new StdioServerTransport(wire?.input, wire?.output));
   process.stdin.on('close', shutdown);
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
@@ -187,8 +193,17 @@ function printToken(): void {
 
 const cmd = process.argv[2] ?? 'serve';
 switch (cmd) {
+  case 'remote': {
+    const [, , , destination, cli] = process.argv;
+    if (!destination || process.argv.length > 5) throw new Error('Usage: sidelane remote <ssh-host> [/absolute/path/to/dist/cli.js]');
+    const ask = await remotePrompter(loadConfig().config.nativeHost);
+    const binDir = join(configDir(), 'bin');
+    await windowsProxy(destination, cli, (req, signal) => ask({ binDir, destination, signal }, req));
+    break;
+  }
+  case 'serve-ssh':
   case 'serve':
-    serve().catch((e) => {
+    serve(cmd === 'serve-ssh').catch((e) => {
       log(`fatal: ${(e as Error).stack ?? e}`);
       process.exit(1);
     });
