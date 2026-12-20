@@ -136,7 +136,7 @@ export class DesktopSession {
    * Bind a window. By default it replaces the group; with add=true it joins the group.
    * The title must match exactly, or uniquely contain the query.
    */
-  async bind(title: string, app?: string, opts: { add?: boolean; reason?: string; id?: string; prepareBackground?: boolean } = {}): Promise<string> {
+  async bind(title: string, app?: string, opts: { add?: boolean; reason?: string; id?: string; prepareBackground?: boolean; signal?: AbortSignal } = {}): Promise<string> {
     const host = await this.host();
     // An id (from desktop_windows) picks one of several windows with the same title (e.g. QQ: all "QQ").
     const all = opts.id ? await host.windows() : await host.windows(title);
@@ -174,7 +174,11 @@ export class DesktopSession {
       try {
         const notice = 'SSH: 空闲 10 秒后可切至已有终端 / May switch to an existing Konsole after 10 idle seconds.';
         await this.ensureConsent(pick, eligible ? notice + (opts.reason ? ' ' + opts.reason : '') : opts.reason);
-        if (opts.prepareBackground) prepared = await this.prepareBackground(host, pick);
+        if (opts.prepareBackground) {
+          const signal = opts.signal ? AbortSignal.any([opts.signal, this.closing.signal]) : this.closing.signal;
+          signal.throwIfAborted();
+          prepared = await this.prepareBackground(host, pick, signal);
+        }
       } catch (e) {
         await host.unlease?.(pick.id).catch(() => {});
         throw e;
@@ -199,7 +203,7 @@ export class DesktopSession {
   }
 
   /** Only before publishing a fresh binding. Never move focus mid-action or revive a stale ref. */
-  private async prepareBackground(host: NativeHost, source: WindowInfo): Promise<boolean> {
+  private async prepareBackground(host: NativeHost, source: WindowInfo, signal: AbortSignal): Promise<boolean> {
     const active = (await host.focusState()).activeWindowId;
     if (!active) throw new DesktopError('Unknown foreground; cannot prepare background input.');
     if (active !== source.id) return false;
@@ -218,9 +222,10 @@ export class DesktopSession {
         throw new DesktopError('Window or foreground changed during idle preparation.');
       }
       if (this.consent.store?.get(ConsentStore.appId(source))?.decision === 'deny') throw this.denied(source);
-      this.closing.signal.throwIfAborted();
+      signal.throwIfAborted();
     };
-    await this.idleSwitch!.prepare(source, terminal, recheck, this.closing.signal);
+    await this.idleSwitch!.prepare(source, terminal, recheck, signal);
+    signal.throwIfAborted();
     if ((await host.focusState()).activeWindowId !== terminal.id) throw new DesktopError('Cannot verify Konsole foreground. Take no further action.');
     return true;
   }

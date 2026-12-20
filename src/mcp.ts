@@ -373,7 +373,8 @@ function registerDesktopTools(server: McpServer, desktop: DesktopSession): void 
         reason: z.string().optional().describe("What you want to do in this app, in the user's language; shown in the permission prompt."),
       },
     },
-    ({ title, exe, add, reason, id, prepareBackground }) => guarded(async () => text(await desktop.bind(title, exe, { add, reason, id, prepareBackground }))),
+    ({ title, exe, add, reason, id, prepareBackground }, { signal }) =>
+      guarded(async () => text(await desktop.bind(title, exe, { add, reason, id, prepareBackground, signal }))),
   );
 
   server.registerTool(

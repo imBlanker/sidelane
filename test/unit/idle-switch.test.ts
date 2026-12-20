@@ -57,6 +57,10 @@ describe('SSH bind-time idle preparation', () => {
     await read.desktop.bind('QQ');
     expect(read.prepare).not.toHaveBeenCalled();
     await expect(read.desktop.bind('QQ', undefined, request)).rejects.toThrow(/new SSH bind/);
+    const cancelled = setup();
+    await expect(cancelled.desktop.bind('QQ', undefined, { ...request, signal: AbortSignal.abort() })).rejects.toThrow();
+    expect(cancelled.prepare).not.toHaveBeenCalled();
+    expect(cancelled.unlease).toHaveBeenCalledWith('app');
     const bg = setup();
     bg.state.foreground = term.id;
     await bg.desktop.bind('QQ', undefined, request);

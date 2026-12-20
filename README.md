@@ -98,6 +98,18 @@ Use an absolute Linux CLI path without spaces, or omit it if `sidelane` is on th
 - The non-activating Windows prompt shows the locally selected SSH destination, executable, window and agent-stated purpose. **Allow covers all windows of that executable for this MCP session**, not just the stated task. End the session to drop grants. No persistent answers; remote sessions ignore unattended mode and saved allows but honor Linux denials.
 - Missing prompts, denial, timeout (default 120 s) and disconnect fail closed without falling back to Linux notifications. Set the client tool timeout above the prompt timeout. Focus, input and submission guards remain in effect.
 
+### Idle handoff before SSH background typing (opt-in, off by default)
+
+In Pi on Windows keep the local `sidelane` under `mcpServers` in `~/.pi/agent/mcp.json` and add a second name such as `sidelane_wsz05` with the example above and `"timeout": 180` (seconds). Reload and choose the host by name. This saves the connection, not the grant.
+
+On Linux **merge** `"remoteIdleSwitch": ["/opt/QQ/qq"]` into `desktop` in `~/.sidelane/config.json`. Use exact executable paths; clear the array and restart the session to disable. Requires Plasma 6 on Wayland, PyGObject, pywayland with ext-idle-notify v2, an app launched via the Xwayland launcher below and one available Konsole. Only use this if showing that terminal on the remote screen is acceptable.
+
+1. Only for requested background input, pass `prepareBackground: true` on a **new** `desktop_bind`. Ordinary binds, snapshots and actions never trigger the handoff. Consent is still required.
+2. If the target is active, confirm 10 seconds of idle, unlocked screen and unchanged window identities before switching to an existing Konsole on the same desktop and output. **This changes remote foreground**, without opening a terminal, typing commands or switching back. Stop if checks fail.
+3. Take a fresh `desktop_snapshot`. Check the conversation and contents, then target the intended `[internally focused]` editor, not nested text runs. This flag does not mean the field is empty. Live guards still apply; verify readback, never auto-send.
+
+After building, `bash native/linux/lab/idle_lab.sh` exercises this on a private D-Bus session and virtual KWin with disposable Chromium and Konsole windows.
+
 ## Desktop apps (experimental)
 
 The `desktop_*` tools drive bound native windows in the background: they read them, tap elements and set text through **accessibility actions** by default. The optional Linux transport below addresses events to one window. Neither path uses the global keyboard queue, moves the pointer or touches the clipboard. The core is platform-neutral (`src/native/protocol.ts`); a *host* talks to the OS:
